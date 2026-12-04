@@ -69,7 +69,7 @@
         const b = document.getElementById('livebadge');
         const stop = document.getElementById('stopbtn');
         if(s.busy){
-          b.textContent='Running'+(s.busy_for!=null?' · '+relTime(s.busy_for):'');
+          b.textContent='Running'+(s.busy_what?' '+s.busy_what:'')+(s.busy_for!=null?' · '+relTime(s.busy_for):'');
           b.className='badge badge-run'; stop.classList.remove('hidden');
         } else if(!s.sync_enabled){
           b.textContent='Paused'; b.className='badge badge-off'; stop.classList.add('hidden');

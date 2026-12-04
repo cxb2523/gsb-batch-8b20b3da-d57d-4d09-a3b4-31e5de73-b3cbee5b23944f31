@@ -161,6 +161,44 @@ class Runner:
         self.busy_what: str | None = None
         self._op_task: asyncio.Task | None = None
 
+    # --- run-slot state ------------------------------------------------------
+    # busy/busy_since/busy_what are the public "an operation is running" state
+    # (polled by /api/status). They are only ever mutated synchronously — never
+    # across an await — so check-and-set is atomic on the event loop.
+    def claim(self, what: str) -> bool:
+        """Synchronously reserve the run slot for an operation that is about to
+        be spawned in the background. Atomic against other claims and against
+        _require_idle-style checks, so a caller that sees the runner idle and
+        one that claims it can never both proceed. Every successful claim MUST
+        be paired with exactly one release() — the wrapper running the
+        operation does that in a finally, so cancel/exception can't wedge the
+        slot."""
+        if self.busy:
+            return False
+        self.busy = True
+        self.busy_since = time.time()
+        self.busy_what = what
+        return True
+
+    def release(self) -> None:
+        """Free a slot reserved via claim()."""
+        self.busy = False
+        self.busy_since = None
+        self.busy_what = None
+        self._op_task = None
+
+    def _mark_busy(self, what: str) -> None:
+        self.busy = True
+        self.busy_since = time.time()
+        self.busy_what = what
+        self._op_task = asyncio.current_task()
+
+    def _mark_idle(self) -> None:
+        self.busy = False
+        self.busy_since = None
+        self.busy_what = None
+        self._op_task = None
+
     def _run_log(self, lines: list[str]) -> str:
         """The run's output as stored in the database, capped per config."""
         return join_log(lines, housekeeping(self.store.get())["run_log_kb"])
@@ -311,9 +349,7 @@ class Runner:
     async def run_sync(self, pair: str | None = None, collection: str | None = None,
                        trigger: str = "scheduled") -> dict[str, Any]:
         async with self._lock:
-            self.busy = True
-            self.busy_since = time.time()
-            self._op_task = asyncio.current_task()
+            self._mark_busy("sync")
             try:
                 if collection is not None:
                     return await self._run_sync_inner(pair, collection, trigger)
@@ -342,9 +378,7 @@ class Runner:
                         "rc": -1 if failed else 0, "counts": agg,
                         "errors": errors, "warnings": warnings}
             finally:
-                self.busy = False
-                self.busy_since = None
-                self._op_task = None
+                self._mark_idle()
 
     async def _run_sync_inner(self, pair: str | None, collection: str | None,
                               trigger: str) -> dict[str, Any]:
@@ -506,9 +540,7 @@ class Runner:
         The result is stored (dashboard shows it without re-counting) and, on a
         scheduled check, drift between the two sides raises a notification."""
         async with self._lock:
-            self.busy = True
-            self.busy_since = time.time()
-            self._op_task = asyncio.current_task()
+            self._mark_busy("counts")
             run_id = None
             try:
                 run_id = self.db.start_run("counts", pair, trigger, _now())
@@ -535,9 +567,7 @@ class Runner:
                                        log=f"Counting failed: {exc}")
                 raise
             finally:
-                self.busy = False
-                self.busy_since = None
-                self._op_task = None
+                self._mark_idle()
 
     # --- diagnose a failing upload ----------------------------------------
     async def diagnose(self, pair: str, collection: str) -> dict[str, Any]:
@@ -546,9 +576,7 @@ class Runner:
         4xx but our normal runs suppress). Resets the status first so it actually
         attempts the upload (create-only, no deletes)."""
         async with self._lock:
-            self.busy = True
-            self.busy_since = time.time()
-            self._op_task = asyncio.current_task()
+            self._mark_busy("diagnose")
             try:
                 cfg = self.store.get()
                 if pair not in cfg["pairs"]:
@@ -591,9 +619,7 @@ class Runner:
                         "reason": reason or "no failing upload captured",
                         "detail": block or "\n".join(lines[-80:])}
             finally:
-                self.busy = False
-                self.busy_since = None
-                self._op_task = None
+                self._mark_idle()
 
     def _maybe_alert(self, cfg: dict[str, Any], status: str, prev_status: str | None,
                      run_id: int, parsed: parser.ParsedRun, rc: int) -> None:
@@ -636,9 +662,7 @@ class Runner:
     async def clear(self, pair: str, side: str, months: int, execute: bool,
                     collection: str | None = None) -> dict[str, Any]:
         async with self._lock:
-            self.busy = True
-            self.busy_since = time.time()
-            self._op_task = asyncio.current_task()
+            self._mark_busy("clear")
             run_id = None
             try:
                 if execute:
@@ -663,17 +687,13 @@ class Runner:
                                        log=f"Clear failed: {exc}")
                 raise
             finally:
-                self.busy = False
-                self.busy_since = None
-                self._op_task = None
+                self._mark_idle()
 
     # --- resolve activity titles (read-only backfill) ----------------------
     async def resolve_names(self, pair: str | None = None,
                             collection: str | None = None) -> dict[str, Any]:
         async with self._lock:
-            self.busy = True
-            self.busy_since = time.time()
-            self._op_task = asyncio.current_task()
+            self._mark_busy("resolve")
             try:
                 if pair:
                     return await asyncio.wait_for(
@@ -689,17 +709,13 @@ class Runner:
                         errs.append(f"{pid}: timed out")
                 return {"resolved": total, "errors": errs}
             finally:
-                self.busy = False
-                self.busy_since = None
-                self._op_task = None
+                self._mark_idle()
 
     # --- fix long UIDs (rewrites items) ------------------------------------
     async def fix_uids(self, pair: str, side: str, collection: str | None,
                        threshold: int, execute: bool) -> dict[str, Any]:
         async with self._lock:
-            self.busy = True
-            self.busy_since = time.time()
-            self._op_task = asyncio.current_task()
+            self._mark_busy("repair")
             run_id = None
             try:
                 if execute:
@@ -725,22 +741,16 @@ class Runner:
                                        log=f"Fix UIDs failed: {exc}")
                 raise
             finally:
-                self.busy = False
-                self.busy_since = None
-                self._op_task = None
+                self._mark_idle()
 
     # --- discover ----------------------------------------------------------
     async def discover(self, pair: str, list_all: bool = True) -> dict[str, Any]:
         async with self._lock:
-            self.busy = True
-            self.busy_since = time.time()
-            self._op_task = asyncio.current_task()
+            self._mark_busy("discover")
             try:
                 return await self._discover_inner(pair, list_all)
             finally:
-                self.busy = False
-                self.busy_since = None
-                self._op_task = None
+                self._mark_idle()
 
     async def _discover_inner(self, pair: str, list_all: bool) -> dict[str, Any]:
         cfg = self.store.get()

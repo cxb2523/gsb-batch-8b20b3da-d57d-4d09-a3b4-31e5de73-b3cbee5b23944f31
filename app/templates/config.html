@@ -602,7 +602,12 @@ async function savePair(pid){
                  conflict_resolution:p.conflict_resolution,collections:p.collections,labels:p.labels||{}};
   if(!p._new) payload.id=pid;
   try{ const r=await api('/api/pairs',{method:'POST',body:JSON.stringify(payload)});
-       CFG=r.config; renderPairs(); toast('Pair saved');
+       CFG=r.config; renderPairs();
+       // registered===false with mappings present: another operation held the
+       // run slot, so the background pre-registration was skipped on purpose.
+       const pending=r.registered===false && (p.collections||[]).length>0;
+       toast(pending ? 'Pair saved — mappings will be registered before the next sync'
+                     : 'Pair saved');
   }catch(e){ toast(e.message,true); }
 }
 

@@ -192,10 +192,43 @@ def _spawn(coro) -> None:
     t.add_done_callback(_bg_tasks.discard)
 
 
+async def _preregister(pid: str) -> None:
+    """Background mapping registration after a pair save.
+
+    The endpoint claimed the run slot synchronously (runner.claim) before
+    spawning this, so no manual operation can have slipped in between. The
+    finally releases that claim no matter how the discover ends — cancel,
+    exception, clean return — so the busy state can never stay stuck."""
+    try:
+        await runner.discover(pid, list_all=False)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("Pre-registration discover failed for pair %s", pid)
+    finally:
+        runner.release()
+
+
+async def _run_sync_claimed(pair: str | None, collection: str | None) -> None:
+    """Run a manually-triggered sync whose slot was claimed by the endpoint."""
+    try:
+        if pair:
+            await runner.run_sync(pair=pair, collection=collection, trigger="manual")
+        else:
+            await runner.run_sync_all(trigger="manual")
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("Manual sync failed")
+    finally:
+        runner.release()
+
+
 def _require_idle() -> None:
     if runner.busy:
         secs = int(time.time() - runner.busy_since) if runner.busy_since else 0
-        raise HTTPException(409, f"Another operation is running ({secs}s). "
+        what = f" ({runner.busy_what})" if runner.busy_what else ""
+        raise HTTPException(409, f"Another operation is running{what} — {secs}s. "
                                  "Use Stop (top right) to cancel it, then retry.")
 
 
@@ -215,6 +248,7 @@ def _status_payload() -> dict[str, Any]:
     return {
         "busy": runner.busy,
         "busy_for": busy_for,
+        "busy_what": runner.busy_what if runner.busy else None,
         "sync_enabled": cfg.get("sync_enabled", True),
         "interval_seconds": cfg.get("interval_seconds", 300),
         "next_run_in": eta,
@@ -579,11 +613,18 @@ async def api_save_pair(request: Request, _: str = Depends(require_api)):
     # Pre-register collection mappings so a later sync works without a manual
     # discover. Skip it when the caller is about to run its own discover
     # (register=False, e.g. "Load collections") or when another op holds the
-    # lock — otherwise this background discover grabs the lock and the caller's
-    # very next request fails with "Another operation is running (0s)".
-    if pairs[pid]["collections"] and body.get("register", True) and not runner.busy:
-        _spawn(runner.discover(pid, list_all=False))  # register mappings
-    return {"ok": True, "id": pid, "config": store.public_view()}
+    # run slot. The claim is atomic (synchronous check-and-set), so there is
+    # no window where this endpoint saw the runner idle yet the background
+    # discover still loses — or steals — the lock against a racing request.
+    # If the slot is taken we skip rather than queue or fail: the next sync
+    # registers the mappings itself, and `registered` tells the UI so.
+    registered = False
+    if pairs[pid]["collections"] and body.get("register", True):
+        if runner.claim("discover"):
+            _spawn(_preregister(pid))       # register mappings in background
+            registered = True
+    return {"ok": True, "id": pid, "registered": registered,
+            "config": store.public_view()}
 
 
 @app.delete("/api/pairs/{pair_id}")
@@ -703,15 +744,16 @@ async def api_sync(request: Request, _: str = Depends(require_api)):
         body = await request.json()
     except Exception:
         pass
-    _require_idle()
     pair = body.get("pair") or None
     collection = body.get("collection") or None
-    if pair:
-        if pair not in store.get()["pairs"]:
-            raise HTTPException(400, "Unknown pair")
-        _spawn(runner.run_sync(pair=pair, collection=collection, trigger="manual"))
-    else:
-        _spawn(runner.run_sync_all(trigger="manual"))
+    if pair and pair not in store.get()["pairs"]:
+        raise HTTPException(400, "Unknown pair")
+    # Claim the slot synchronously, before spawning: the sync task only marks
+    # itself busy once it runs, and without the claim a request arriving in
+    # that gap would also pass the idle check and race this one for the lock.
+    if not runner.claim("sync"):
+        _require_idle()                     # raises 409 with details
+    _spawn(_run_sync_claimed(pair, collection))
     return {"ok": True, "started": True}
 
 
