@@ -1,0 +1,194 @@
+{% extends "base.html" %}
+{% block title %}{{ app_name }} · Dashboard{% endblock %}
+{% block nav_dash %}active{% endblock %}
+{% block content %}
+
+<div class="pagehead">
+  <h1>Dashboard</h1>
+  <p class="lede">Calendars and contacts, kept in step between your accounts.</p>
+</div>
+
+{% if not status.ready %}
+<div class="note warn">
+  <b>Nothing to sync yet.</b> Add your accounts and map calendars or address books
+  under <a href="/config">Configuration</a>.
+</div>
+{% endif %}
+
+<section class="status">
+  <div class="gl">
+    {% if status.last_run %}
+      {% if status.last_run.status == 'success' %}
+        <div class="state ok">Last run succeeded</div>
+      {% elif status.last_run.status == 'failed' %}
+        <div class="state bad">Last run failed</div>
+      {% else %}
+        <div class="state">Running</div>
+      {% endif %}
+      <div class="when">
+        <span class="ts">{{ status.last_run.finished_at or status.last_run.started_at }}</span>
+        {% if status.last_run.trigger %} · {{ status.last_run.trigger }}{% endif %}
+        {% if status.last_run.id %} · <a href="/runs/{{ status.last_run.id }}">run #{{ status.last_run.id }}</a>{% endif %}
+      </div>
+    {% else %}
+      <div class="state">No runs yet</div>
+      <div class="when">Syncs every {{ status.interval_seconds }} seconds once a pair is mapped.</div>
+    {% endif %}
+  </div>
+  <div class="acts">
+    <button class="btn primary" onclick="syncNow()">Sync now</button>
+    <button class="btn" id="toggleBtn" onclick="toggleSync()">Pause</button>
+    <a class="btn" href="/config">Configuration</a>
+  </div>
+</section>
+
+<div class="sectionhead">
+  <h2>Totals</h2>
+  <button class="btn small quiet" onclick="resetTotals()"
+    title="Set the counters below back to zero. Run history stays.">Reset</button>
+</div>
+<section class="cards">
+  <div class="card"><div class="k">Created</div><div class="v">{{ status.totals['create'] }}</div></div>
+  <div class="card"><div class="k">Updated</div><div class="v">{{ status.totals['update'] }}</div></div>
+  <div class="card"><div class="k">Deleted</div><div class="v">{{ status.totals['delete'] }}</div></div>
+</section>
+
+<div class="sectionhead">
+  <h2>Item counts</h2>
+  <div class="row gap">
+    <span id="cntmsg" class="note-inline">Both sides of every mapping, counted.</span>
+    <button class="btn small" id="cntbtn" onclick="loadCounts()">Count now</button>
+  </div>
+</div>
+<section class="group" id="counts">
+  <p class="empty">Not counted yet. A full check also runs once a day on its own.</p>
+</section>
+
+<div class="sectionhead">
+  <h2>Recent runs</h2>
+  <a class="note-inline" href="/runs">All runs</a>
+</div>
+<section class="group">
+  <table class="tbl">
+    <thead><tr><th>Run</th><th>Started</th><th>Trigger</th><th>Result</th>
+      <th>Created / updated / deleted</th><th>Errors</th></tr></thead>
+    <tbody>
+    {% for r in runs %}
+      <tr onclick="location='/runs/{{ r.id }}'" class="click">
+        <td class="tight" data-label="Run">#{{ r.id }}</td>
+        <td class="tight ts" data-label="Started">{{ r.started_at }}</td>
+        <td data-label="Trigger">{{ r.trigger }}</td>
+        <td data-label="Result"><span class="pill {{ r.status }}">{{ r.status }}</span></td>
+        <td class="num tight" data-label="Created / updated / deleted">{{ r.n_create }} / {{ r.n_update }} / {{ r.n_delete }}</td>
+        <td class="num" data-label="Errors">{{ r.n_errors }}</td>
+      </tr>
+    {% else %}<tr><td colspan="6" class="muted">No runs yet.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<div class="sectionhead">
+  <h2>Latest activity</h2>
+  <a class="note-inline" href="/activity">All activity</a>
+</div>
+<section class="group">
+  {% include "_activity_table.html" %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  async function syncNow(){
+    try{ await api('/api/sync',{method:'POST',body:'{}'}); toast('Sync started');
+         setTimeout(()=>location.reload(),1500); }
+    catch(e){ toast(e.message,true); }
+  }
+  async function resetTotals(){
+    if(!confirm('Set the Created, Updated and Deleted counters back to zero? '
+      +'Run history is kept, but past runs will show zero counts.')) return;
+    try{ await api('/api/stats/reset',{method:'POST',body:'{}'}); toast('Totals reset');
+         setTimeout(()=>location.reload(),600); }
+    catch(e){ toast(e.message,true); }
+  }
+
+  // --- item counts: two numbers that should match ----------------------
+  const cEsc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const DIR={both:'⇄', a_to_b:'→', b_to_a:'←'};
+  const SVC={calendar:'Calendars', contacts:'Contacts'};
+  function renderCounts(r){
+    const out=document.getElementById('counts');
+    if(!(r.rows||[]).length){
+      out.innerHTML='<p class="empty">No mappings yet — map a calendar or address book '
+        +'under <a href="/config">Configuration</a>.</p>'; return;
+    }
+    let h='<table class="tbl"><thead><tr><th>Calendar / address book</th><th>Type</th>'
+        + '<th>Items on each side</th><th>State</th></tr></thead><tbody>';
+    for(const x of r.rows){
+      const glyph=DIR[x.direction]||'⇄';
+      const side=(d,cls)=> d.count!=null
+        ? '<span class="n '+cls+'">'+d.count+'</span>'
+        : '<span class="n gone '+cls+'">unknown</span>';
+      const state = x.match===true ? '<span class="muted">in sync</span>'
+                  : x.match===false ? '<span class="pill warn">Δ '+(x.diff>0?'+':'')+x.diff+'</span>'
+                  : '<span class="pill failed">can’t read</span>';
+      const reason = x.match===null
+        ? '<div class="gs">'+cEsc(x.a.error||x.b.error||'')+'</div>' : '';
+      h+='<tr><td data-label="Calendar / address book"><div class="gt">'+cEsc(x.label)+'</div>'
+       +   '<div class="gs">'+cEsc(x.pair)+'</div></td>'
+       + '<td data-label="Type">'+cEsc(SVC[x.service]||x.service)+'</td>'
+       + '<td data-label="Items on each side"><div class="sync'+(x.match===false?' drift':'')+'">'
+       +   '<span class="who">'+cEsc(x.a.account)+'</span>'+side(x.a,'a')
+       +   '<span class="dir" title="'+cEsc(x.direction||'both')+'">'+glyph+'</span>'
+       +   side(x.b,'b')+'<span class="who">'+cEsc(x.b.account)+'</span></div></td>'
+       + '<td data-label="State">'+state+reason+'</td></tr>';
+    }
+    h+='</tbody></table>';
+    if((r.totals||[]).length){
+      h+='<div class="gr wrapfoot"><div class="gl"><div class="gs">Totals</div>'
+       + '<div class="row gap wrap" style="margin-top:6px">';
+      for(const t of r.totals)
+        h+='<span class="chip">'+cEsc(t.account)+' · '+cEsc(SVC[t.service]||t.service)+' <b>'+t.count+'</b></span>';
+      h+='</div></div></div>';
+    }
+    out.innerHTML=h;
+    fmtStamps(out);
+  }
+  async function showLastCounts(){
+    const msg=document.getElementById('cntmsg');
+    try{
+      const r=await api('/api/counts/last');
+      if(!(r.rows||[]).length) return;
+      renderCounts(r);
+      const drift=(r.rows||[]).filter(x=>x.match===false).length;
+      msg.innerHTML='Checked <span class="ts">'+cEsc(r.checked_at||'')+'</span>'
+        +(r.trigger==='scheduled'?' (daily check)':'')
+        +(drift?' — '+drift+' out of sync':'');
+      fmtStamps(msg);
+    }catch(e){}
+  }
+  async function loadCounts(){
+    const b=document.getElementById('cntbtn'), msg=document.getElementById('cntmsg');
+    const old=b.textContent; b.disabled=true; b.textContent='Counting…';
+    msg.textContent='Reading both sides — this can take a moment.';
+    try{
+      const r=await api('/api/counts',{method:'POST',body:'{}'});
+      if(r.error){ msg.textContent=r.error; return; }
+      renderCounts(r);
+      const drift=(r.rows||[]).filter(x=>x.match===false).length;
+      msg.textContent='Checked just now'+(drift?' — '+drift+' out of sync':'')+'.';
+    }catch(e){ msg.textContent='Could not count: '+e.message; }
+    finally{ b.disabled=false; b.textContent=old; }
+  }
+
+  async function refreshToggle(){
+    const s=await api('/api/status'); const b=document.getElementById('toggleBtn');
+    b.textContent = s.sync_enabled ? 'Pause' : 'Resume'; b.dataset.on=s.sync_enabled?'1':'0';
+  }
+  async function toggleSync(){
+    const b=document.getElementById('toggleBtn'); const on=b.dataset.on==='1';
+    await api('/api/toggle',{method:'POST',body:JSON.stringify({enabled:!on})});
+    refreshToggle(); refreshBadge();
+  }
+  refreshToggle(); showLastCounts();
+</script>
+{% endblock %}

@@ -1,0 +1,32 @@
+# --- secrets & runtime data ---
+.env
+data/
+logs/
+config/
+*.token
+*.db
+*.db-wal
+*.db-shm
+.discover.conf
+
+# --- Python ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# --- Claude / AI artifacts ---
+.claude/
+CLAUDE.md
+.clauderc
+**/memory/
+.cursor/
+.aider*
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

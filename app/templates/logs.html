@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ app_name }} · Logs{% endblock %}
+{% block nav_logs %}active{% endblock %}
+{% block content %}
+<div class="pagehead">
+  <h1>Logs</h1>
+  <p class="lede">The tail of <code>vdirsyncer.log</code> — the sync engine's own output.</p>
+</div>
+<section class="group flush">
+  <div class="gr narrowkeep">
+    <div class="gl"><div class="gt">Auto-refresh</div>
+      <div class="gs">Reloads the last 600 lines every four seconds.</div></div>
+    <div class="gc"><input type="checkbox" class="switch" id="auto" checked aria-label="Auto-refresh"></div>
+  </div>
+</section>
+<pre class="logbox" id="log">Loading…</pre>
+{% endblock %}
+{% block scripts %}
+<script>
+  const box=document.getElementById('log');
+  async function load(){ try{ const t=await api('/api/logs?lines=600');
+    const atBottom = box.scrollTop+box.clientHeight >= box.scrollHeight-30;
+    box.textContent=t; if(atBottom) box.scrollTop=box.scrollHeight; }catch(e){} }
+  setInterval(()=>{ if(document.getElementById('auto').checked) load(); }, 4000);
+  load();
+</script>
+{% endblock %}
