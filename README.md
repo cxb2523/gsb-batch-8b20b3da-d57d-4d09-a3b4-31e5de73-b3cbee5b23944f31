@@ -337,6 +337,8 @@ The offline tier is also a `full_audit` section (online never runs inside the au
 # Scanning
 npx guardvibe scan [path]            # Scan a directory for security issues
 npx guardvibe scan . --format json   # JSON output for automation
+npx guardvibe scan . --format json --save-baseline   # Save a baseline snapshot (incl. config fingerprint)
+npx guardvibe scan . --format json --baseline .guardvibe-baseline.json  # Compare; flags a stale baseline loudly
 npx guardvibe check <file>           # Scan a single file
 npx guardvibe diff [base]            # Scan changed files — reports only newly-introduced issues
 npx guardvibe diff [base] --all-lines # Include pre-existing findings in changed files too

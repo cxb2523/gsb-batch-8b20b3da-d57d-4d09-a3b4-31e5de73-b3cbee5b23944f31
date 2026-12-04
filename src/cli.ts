@@ -64,7 +64,12 @@ function printUsage(): void {
     --fail-on <level>     Exit 1 when findings at this level or above exist
                           critical (default) | high | medium | low | none
     --baseline <file>     Compare against a previous scan JSON for fix tracking
-    --save-baseline       Save current scan as baseline (.guardvibe-baseline.json)
+                          (fails if the file is missing/corrupt; flags the baseline
+                          as stale when rules.disable / scan.exclude / maxFileSize
+                          changed since it was saved)
+    --save-baseline [f]   Save current scan as a baseline snapshot including the
+                          config fingerprint (.guardvibe-baseline.json by default).
+                          JSON format only.
     --all-lines           (diff) Report all findings in changed files, not just newly-added lines
     --version, -V         Print version and exit
     --help, -h            Show this help message

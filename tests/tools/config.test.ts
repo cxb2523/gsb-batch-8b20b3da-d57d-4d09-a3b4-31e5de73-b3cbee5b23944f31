@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { loadConfig, resetConfigCache } from "../../src/utils/config.js";
+import { loadConfig, resetConfigCache, computeConfigFingerprint, describeConfigFingerprintChanges } from "../../src/utils/config.js";
 import { analyzeCode } from "../../src/tools/check-code.js";
 
 const tempDirs: string[] = [];
@@ -149,5 +149,95 @@ describe("config", () => {
       console.error = originalError;
     }
     assert.strictEqual(captured, "", "absence of config is not an error");
+  });
+
+  it("re-reads .guardviberc when it changes within the same process (no stale cache)", () => {
+    const dir = createTempDir("guardvibe-config-");
+    writeFileSync(join(dir, ".guardviberc"), JSON.stringify({ rules: { disable: ["VG001"] } }));
+    resetConfigCache();
+
+    const first = loadConfig(dir);
+    assert.deepStrictEqual(first.rules.disable, ["VG001"]);
+
+    // Rewrite the config without clearing the cache. A long-lived MCP process
+    // must observe the new content, otherwise baseline fingerprints lag reality.
+    writeFileSync(join(dir, ".guardviberc"), JSON.stringify({ rules: { disable: ["VG030"] } }));
+    const second = loadConfig(dir);
+    assert.deepStrictEqual(second.rules.disable, ["VG030"], "cache must invalidate on file change");
+    assert.notStrictEqual(first, second);
+  });
+
+  it("re-reads .guardviberc when the newly written file has the same size", () => {
+    const dir = createTempDir("guardvibe-config-");
+    const write = (ids: string[]) =>
+      writeFileSync(join(dir, ".guardviberc"), JSON.stringify({ rules: { disable: ids } }));
+    // "VG001" and "VG030" are the same length → same file size.
+    write(["VG001"]);
+    resetConfigCache();
+    const first = loadConfig(dir);
+    assert.deepStrictEqual(first.rules.disable, ["VG001"]);
+
+    write(["VG030"]);
+    const second = loadConfig(dir);
+    assert.deepStrictEqual(second.rules.disable, ["VG030"],
+      "same-size rewrite must still invalidate the cache (mtime/ctime identity)");
+  });
+
+  it("picks up a .guardviberc that appears after defaults were cached", () => {
+    const dir = createTempDir("guardvibe-config-");
+    resetConfigCache();
+    const defaults = loadConfig(dir);
+    assert.deepStrictEqual(defaults.rules.disable, []);
+
+    writeFileSync(join(dir, ".guardviberc"), JSON.stringify({ rules: { disable: ["VG001"] } }));
+    const after = loadConfig(dir);
+    assert.deepStrictEqual(after.rules.disable, ["VG001"], "a newly created config must not be masked by a cached default");
+  });
+
+  it("computeConfigFingerprint is order-independent and captures scope fields", () => {
+    const first = computeConfigFingerprint({
+      rules: { disable: ["VG030", "VG001"], severity: {} },
+      scan: { exclude: ["zeta", "alpha"], maxFileSize: 1 },
+      plugins: [],
+    });
+    const reordered = computeConfigFingerprint({
+      rules: { disable: ["VG001", "VG030"], severity: {} },
+      scan: { exclude: ["alpha", "zeta"], maxFileSize: 1 },
+      plugins: [],
+    });
+    assert.deepStrictEqual(first.rules.disable, ["VG001", "VG030"], "disable list is canonically sorted");
+    assert.deepStrictEqual(first.scan.exclude, ["alpha", "zeta"], "exclude list is canonically sorted");
+    assert.equal(first.hash, reordered.hash, "semantically identical configs share a hash");
+
+    const changed = computeConfigFingerprint({
+      rules: { disable: ["VG001"], severity: {} },
+      scan: { exclude: ["alpha"], maxFileSize: 1 },
+      plugins: [],
+    });
+    assert.notEqual(first.hash, changed.hash, "different scope fields must change the hash");
+  });
+
+  it("describeConfigFingerprintChanges reports added/removed scope entries", () => {
+    const current = computeConfigFingerprint({
+      rules: { disable: ["VG001"], severity: {} },
+      scan: { exclude: [], maxFileSize: 500 * 1024 },
+      plugins: [],
+    });
+    const baseline = computeConfigFingerprint({
+      rules: { disable: [], severity: {} },
+      scan: { exclude: ["tests"], maxFileSize: 100 * 1024 },
+      plugins: [],
+    });
+    const changes = describeConfigFingerprintChanges(current, baseline);
+    const joined = changes.join("\n");
+    assert.match(joined, /rules\.disable: added "VG001"/);
+    assert.match(joined, /scan\.exclude: removed "tests"/);
+    assert.match(joined, /scan\.maxFileSize: 102400 → 512000 bytes/);
+
+    assert.deepStrictEqual(
+      describeConfigFingerprintChanges(current, current), [],
+      "identical fingerprints have no changes");
+    const missing = describeConfigFingerprintChanges(current, undefined);
+    assert(missing.length > 0, "a baseline without a fingerprint is treated as unverifiable");
   });
 });

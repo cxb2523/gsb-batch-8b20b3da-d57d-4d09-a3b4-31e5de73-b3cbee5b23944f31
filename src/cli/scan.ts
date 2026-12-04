@@ -56,7 +56,7 @@ export async function runScan(): Promise<void> {
 }
 
 export async function runDirectoryScan(targetPath: string, flags: Record<string, string | true>): Promise<void> {
-  const { scanDirectory } = await import("../tools/scan-directory.js");
+  const { scanDirectory, BaselineError } = await import("../tools/scan-directory.js");
 
   const format = validateFormat(flags, ["markdown", "json", "sarif"]);
   const outputFile = getOutputPath(flags);
@@ -65,13 +65,54 @@ export async function runDirectoryScan(targetPath: string, flags: Record<string,
   const full = flags["full"] === true;
   const scanPath = resolve(targetPath);
 
+  // Resolve the baseline destination up front so we can guarantee `--output` and
+  // `--save-baseline` never clobber one another.
+  let baselineFile: string | null = null;
+  if (saveBaseline && format === "json") {
+    baselineFile = typeof flags["save-baseline"] === "string"
+      ? resolve(flags["save-baseline"])
+      : join(scanPath, ".guardvibe-baseline.json");
+  }
+  if (baselineFile && outputFile && resolve(outputFile) === baselineFile) {
+    console.error(
+      `  [ERR] --output and --save-baseline point at the same file (${outputFile}). ` +
+      `The report and the baseline snapshot are different artifacts; give them separate paths.`
+    );
+    process.exit(1);
+  }
+
   let result: string;
 
-  if (format === "sarif") {
-    const { exportSarif } = await import("../tools/export-sarif.js");
-    result = exportSarif(scanPath);
-  } else {
-    result = scanDirectory(scanPath, true, [], format === "json" ? "json" : "markdown", undefined, baselinePath ?? undefined, full);
+  try {
+    if (format === "sarif") {
+      // SARIF has no baseline-diff section, but a requested baseline still must be
+      // a usable file — silently ignoring a typo'd path hides the user's mistake.
+      if (baselinePath) {
+        const { readFileSync } = await import("fs");
+        try {
+          JSON.parse(readFileSync(resolve(baselinePath), "utf-8"));
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          console.error(`  [ERR] Baseline file could not be read or parsed: ${baselinePath} — ${reason}`);
+          process.exit(1);
+        }
+      }
+      const { exportSarif } = await import("../tools/export-sarif.js");
+      result = exportSarif(scanPath);
+    } else {
+      // strictBaseline: a missing or corrupted `--baseline` must fail the command
+      // instead of silently comparing against an empty baseline.
+      result = scanDirectory(scanPath, true, [], format === "json" ? "json" : "markdown", undefined, baselinePath ?? undefined, {
+        full,
+        strictBaseline: baselinePath !== null,
+      });
+    }
+  } catch (err) {
+    if (err instanceof BaselineError) {
+      console.error(`  [ERR] ${err.message}`);
+      process.exit(1);
+    }
+    throw err;
   }
 
   if (outputFile) {
@@ -80,11 +121,30 @@ export async function runDirectoryScan(targetPath: string, flags: Record<string,
     console.log(result);
   }
 
-  if (saveBaseline && format === "json") {
-    const baselineFile = typeof flags["save-baseline"] === "string"
-      ? flags["save-baseline"]
-      : join(scanPath, ".guardvibe-baseline.json");
-    safeWriteOutput(baselineFile, result);
+  if (baselineFile) {
+    // Save a clean snapshot, not the comparison report: strip any diff/info
+    // produced by a simultaneous `--baseline`, and stamp it as a baseline.
+    let baselinePayload = result;
+    if (format === "json") {
+      try {
+        const parsed = JSON.parse(result);
+        delete parsed.baselineDiff;
+        delete parsed.baselineInfo;
+        if (parsed.summary && typeof parsed.summary === "object") {
+          delete parsed.summary.baselineStatus;
+          delete parsed.summary.baselineStale;
+          delete parsed.summary.baselineStaleReasons;
+          delete parsed.summary.baselineRegenerateCommand;
+          delete parsed.summary.baselineError;
+        }
+        baselinePayload = JSON.stringify(parsed);
+      } catch {
+        // Keep the raw result — scanDirectory always emits valid JSON here.
+      }
+    }
+    // If the user pointed --save-baseline at the exact file being compared, the
+    // report already consumed the old content; overwriting is intentional.
+    safeWriteOutput(baselineFile, baselinePayload);
   }
 
   // `scan <dir>` is a report; it gates only when --fail-on is explicitly requested

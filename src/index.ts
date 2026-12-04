@@ -211,7 +211,15 @@ server.tool(
   },
   async ({ path, recursive, exclude, format, baseline }) => {
     const rules = getRules();
-    const results = scanDirectory(path, recursive, exclude, format, rules, baseline);
+    let results: string;
+    try {
+      // strictBaseline: a missing/corrupted baseline is a user error the agent
+      // must see, not an empty baseline that re-labels every finding as "new".
+      results = scanDirectory(path, recursive, exclude, format, rules, baseline, { strictBaseline: baseline !== undefined });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { content: [{ type: "text", text: `⚠️ ${msg}` }], isError: true };
+    }
     // Record stats from scan_directory results
     let findingCount = 0;
     const { resolve: resolvePath } = await import("path");

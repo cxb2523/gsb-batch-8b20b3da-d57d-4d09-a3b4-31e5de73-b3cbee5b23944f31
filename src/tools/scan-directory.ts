@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "fs";
 import { extname, basename, resolve } from "path";
 import { createHash, randomUUID } from "crypto";
 import { analyzeCode, type Finding } from "./check-code.js";
-import { loadConfig } from "../utils/config.js";
+import { loadConfig, computeConfigFingerprint, describeConfigFingerprintChanges, type ConfigFingerprint } from "../utils/config.js";
 import type { SecurityRule } from "../data/rules/types.js";
 import { DEFAULT_EXCLUDES, EXTENSION_MAP, CONFIG_FILE_MAP } from "../utils/constants.js";
 import { walkDirectory } from "../utils/walk-directory.js";
@@ -30,6 +30,10 @@ interface ScanMetadata {
   filesScanned: number;
   filesSkipped: number;
   fileHashes: Record<string, string>;
+  /** Config scope this scan ran under. Persisted into saved baselines so a later
+   *  `--baseline` run can detect that the comparison is across different rules /
+   *  excludes / size limits. */
+  configFingerprint: ConfigFingerprint;
 }
 
 interface BaselineEntry {
@@ -50,6 +54,57 @@ interface BaselineDiff {
   new: BaselineEntry[];
   fixed: BaselineEntry[];
   unchanged: BaselineEntry[];
+}
+
+/** Baseline state relative to the config that produced this scan.
+ *  - absent      → no baseline was requested (or the baseline carries none)
+ *  - fresh       → fingerprints agree; the diff is trustworthy
+ *  - stale       → fingerprints disagree; diff is still reported but flagged
+ *  - error       → baseline file missing/unreadable/malformed; scan aborts */
+export type BaselineStatus = "absent" | "fresh" | "stale" | "error";
+
+export interface BaselineInfo {
+  status: BaselineStatus;
+  /** Path the caller asked us to compare against (not resolved). */
+  path?: string;
+  /** Fingerprint recorded in the baseline, when present. */
+  baselineFingerprint?: ConfigFingerprint;
+  /** Fingerprint of the config used for this scan. */
+  currentFingerprint: ConfigFingerprint;
+  /** Human-readable, actionable differences when status === "stale". */
+  changes: string[];
+  /** Why the baseline could not be used when status === "error". */
+  error?: string;
+}
+
+/** Thrown when a `--baseline` file is missing, unreadable, or malformed. Callers
+ *  that asked for strict behavior surface this as a hard error. Silently treating
+ *  a missing file as an empty baseline hid every prior finding as "new" while
+ *  telling the user nothing was wrong. */
+export class BaselineError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BaselineError";
+  }
+}
+
+export interface ScanOptions {
+  full?: boolean;
+  /** Throw a BaselineError when the baseline file is missing or malformed.
+   *  CLI/MCP callers set this (they must exit non-zero); internal aggregators that
+   *  pass a baseline opportunistically can leave it off. */
+  strictBaseline?: boolean;
+}
+
+/** Actionable hint appended to stale/error diagnostics. Kept identical across
+ *  markdown and JSON so a copy-paste from either works. */
+export const BASELINE_REGENERATE_HINT =
+  "guardvibe scan . --format json --save-baseline .guardvibe-baseline.json";
+
+/** Same hint, but pointing at the baseline file actually in use. */
+export function baselineRegenerateHint(baselinePath?: string): string {
+  if (!baselinePath) return BASELINE_REGENERATE_HINT;
+  return `guardvibe scan . --format json --save-baseline ${baselinePath}`;
 }
 
 
@@ -95,12 +150,15 @@ export function scanDirectory(
   format: "markdown" | "json" = "markdown",
   rules?: SecurityRule[],
   baselinePath?: string,
-  full: boolean = false
+  fullOrOptions: boolean | ScanOptions = false,
 ): string {
   const startTime = performance.now();
   const scanId = randomUUID();
   const scanRoot = resolve(path);
+  const options: ScanOptions = typeof fullOrOptions === "boolean" ? { full: fullOrOptions } : (fullOrOptions ?? {});
+  const full = options.full === true;
   const config = loadConfig(scanRoot);
+  const currentFingerprint = computeConfigFingerprint(config);
   const excludes = new Set([...DEFAULT_EXCLUDES, ...exclude, ...config.scan.exclude]);
   const maxSize = config.scan.maxFileSize;
   const filePaths: string[] = [];
@@ -155,6 +213,7 @@ export function scanDirectory(
     filesScanned: filePaths.length - skippedFiles.length,
     filesSkipped: skippedFiles.length,
     fileHashes,
+    configFingerprint: currentFingerprint,
   };
 
   // File ranking — always included in JSON, even when truncated
@@ -179,21 +238,57 @@ export function scanDirectory(
   });
   const grade = scoreToGrade(score);
 
-  // Baseline comparison
+  // Baseline comparison. The baseline is a *snapshot*, not a bare report: it
+  // carries the config fingerprint it was generated under, and `--baseline`
+  // refuses to compare across a config-scope change (see BaselineInfo).
   let baselineDiff: BaselineDiff | null = null;
   let previousBaseline: { report: BaselineReport; findings: BaselineEntry[] } | null = null;
+  const baselineInfo: BaselineInfo = {
+    status: "absent",
+    path: baselinePath,
+    currentFingerprint,
+    changes: [],
+  };
+
   if (baselinePath) {
+    let parsed: any;
     try {
-      const baselineContent = readFileSync(resolve(baselinePath), "utf-8");
-      const parsed = JSON.parse(baselineContent);
+      parsed = JSON.parse(readFileSync(resolve(baselinePath), "utf-8"));
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      const message = `Baseline file could not be read or parsed: ${baselinePath} — ${reason}`;
+      if (options.strictBaseline) throw new BaselineError(message);
+      baselineInfo.status = "error";
+      baselineInfo.error = message;
+    }
+
+    if (baselineInfo.status !== "error" && parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       previousBaseline = {
         report: { scanId: parsed.metadata?.scanId ?? "unknown", timestamp: parsed.metadata?.timestamp ?? "unknown" },
-        findings: parsed.baseline ?? [],
+        findings: Array.isArray(parsed.baseline) ? parsed.baseline : [],
       };
+
+      // A baseline saved by `--save-baseline` carries the fingerprint under
+      // `metadata`; also accept a top-level copy for hand-written fixtures.
+      const recordedFingerprint: ConfigFingerprint | undefined =
+        parsed.metadata?.configFingerprint && typeof parsed.metadata.configFingerprint === "object" && !Array.isArray(parsed.metadata.configFingerprint)
+          ? parsed.metadata.configFingerprint
+          : parsed.configFingerprint && typeof parsed.configFingerprint === "object" && !Array.isArray(parsed.configFingerprint)
+            ? parsed.configFingerprint
+            : undefined;
+      baselineInfo.baselineFingerprint = recordedFingerprint;
+      baselineInfo.changes = describeConfigFingerprintChanges(currentFingerprint, recordedFingerprint);
+      baselineInfo.status = baselineInfo.changes.length === 0 ? "fresh" : "stale";
+
+      // Stale baselines still produce a diff — the user must see what changed —
+      // but the report labels every number as unreliable. Never silently filter.
       const currentEntries = findingsToBaseline(scanResults);
       baselineDiff = computeBaselineDiff(currentEntries, previousBaseline.findings);
-    } catch {
-      // baseline file unreadable, skip comparison
+    } else if (baselineInfo.status !== "error") {
+      const message = `Baseline file is not a GuardVibe scan report: ${baselinePath}`;
+      if (options.strictBaseline) throw new BaselineError(message);
+      baselineInfo.status = "error";
+      baselineInfo.error = message;
     }
   }
 
@@ -229,6 +324,14 @@ export function scanDirectory(
           readError: skippedFiles.filter(r => r.includes("read error")).length,
           unsupportedType: unsupportedTypeCount,
         },
+        // Baseline freshness is a summary-level signal: a consumer that only reads
+        // summary must still be able to tell that the diff is not trustworthy.
+        ...(baselinePath ? { baselineStatus: baselineInfo.status, baselineStale: baselineInfo.status === "stale" } : {}),
+        ...(baselineInfo.status === "stale" ? {
+          baselineStaleReasons: baselineInfo.changes,
+          baselineRegenerateCommand: baselineRegenerateHint(baselinePath),
+        } : {}),
+        ...(baselineInfo.status === "error" ? { baselineError: baselineInfo.error } : {}),
       },
       metadata,
       fileRanking,
@@ -238,6 +341,9 @@ export function scanDirectory(
         fix: f.rule.fix,
       })),
       baseline: findingsToBaseline(scanResults),
+      // Always present under `--baseline`: tells machine consumers whether the
+      // comparison above is trustworthy, and why not.
+      ...(baselinePath ? { baselineInfo } : {}),
     };
 
     if (baselineDiff) {
@@ -249,6 +355,7 @@ export function scanDirectory(
         unchanged: baselineDiff.unchanged.length,
         newFindings: baselineDiff.new,
         fixedFindings: baselineDiff.fixed,
+        ...(baselineInfo.status === "stale" ? { stale: true, staleReasons: baselineInfo.changes } : {}),
       };
     }
 
@@ -271,22 +378,55 @@ export function scanDirectory(
   ];
 
   // Baseline diff section
-  if (baselineDiff && previousBaseline) {
+  if (baselineInfo.status === "error") {
     lines.push(
-      `## Baseline Comparison`,
+      `## Baseline Comparison — ERROR`,
+      ``,
+      `> **Baseline could not be used.** ${baselineInfo.error}`,
+      `> Pass a valid baseline file saved with \`--save-baseline\`, or omit \`--baseline\`.`,
+      ``,
+    );
+  } else if (baselineDiff && previousBaseline) {
+    const stale = baselineInfo.status === "stale";
+    lines.push(
+      stale ? `## Baseline Comparison — STALE BASELINE` : `## Baseline Comparison`,
       ``,
       `Previous scan: ${previousBaseline.report.scanId} (${previousBaseline.report.timestamp})`,
       ``,
+    );
+
+    if (stale) {
+      // Loud, actionable, and placed *before* the counts so it cannot be missed.
+      // This is the whole point: a silent filter would hide findings the user
+      // expects to be reported (or report findings they already excluded).
+      lines.push(
+        `> ⚠️ **This baseline is STALE — it was generated under a different .guardviberc.**`,
+        `> The new/fixed/unchanged counts below were computed across incompatible scan scopes, so treat them as unreliable.`,
+        ``,
+        `Configuration changed since the baseline was saved:`,
+        ...baselineInfo.changes.map(change => `- ${change}`),
+        ``,
+        `Regenerate the baseline against the current config:`,
+        ``,
+        "```sh",
+        baselineRegenerateHint(baselinePath),
+        "```",
+        ``,
+      );
+    }
+
+    lines.push(
       `| Status | Count |`,
       `|--------|-------|`,
       `| New findings | ${baselineDiff.new.length} |`,
       `| Fixed findings | ${baselineDiff.fixed.length} |`,
       `| Unchanged | ${baselineDiff.unchanged.length} |`,
+      stale ? `*Counts computed against a stale baseline — do not use for gating.*` : ``,
       ``,
     );
 
     if (baselineDiff.new.length > 0) {
-      lines.push(`### New Findings`, ``);
+      lines.push(stale ? `### New Findings (unverified — baseline stale)` : `### New Findings`, ``);
       for (const entry of baselineDiff.new) {
         lines.push(`- [${entry.severity.toUpperCase()}] ${entry.name} (${entry.id}) in ${entry.file}:${entry.line}`);
       }
@@ -294,7 +434,7 @@ export function scanDirectory(
     }
 
     if (baselineDiff.fixed.length > 0) {
-      lines.push(`### Fixed Findings`, ``);
+      lines.push(stale ? `### Fixed Findings (unverified — baseline stale)` : `### Fixed Findings`, ``);
       for (const entry of baselineDiff.fixed) {
         lines.push(`- ~~[${entry.severity.toUpperCase()}] ${entry.name} (${entry.id}) in ${entry.file}:${entry.line}~~`);
       }

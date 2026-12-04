@@ -4,12 +4,14 @@ import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from "fs";
 import { join, dirname } from "path";
 import { execFileSync } from "child_process";
 import { tmpdir } from "os";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(__dirname, "..", "..");
 const CLI_PATH = join(PROJECT_ROOT, "src", "cli.ts");
-const TSX_PATH = join(PROJECT_ROOT, "node_modules", "tsx", "dist", "loader.mjs");
+// `--import` requires a file:// URL on Windows; a bare absolute path is rejected
+// by the ESM loader ("Received protocol 'd:'").
+const TSX_PATH = pathToFileURL(join(PROJECT_ROOT, "node_modules", "tsx", "dist", "loader.mjs")).href;
 const TEST_DIR = join(tmpdir(), `guardvibe-scan-test-${Date.now()}`);
 
 function runCLI(args: string[], cwd?: string): { stdout: string; exitCode: number } {
@@ -384,6 +386,162 @@ describe("CLI - Scan Baseline Comparison", () => {
     runCLI(["scan", ".", "--format", "json", "--baseline", baselinePath, "--output", secondReportPath]);
     const comparison = JSON.parse(readFileSync(secondReportPath, "utf-8"));
     assert(comparison.summary.total <= baselineTotal, "baseline comparison should filter known findings");
+  });
+});
+
+// ── scan baseline lifecycle (fingerprint / staleness / corruption) ──
+describe("CLI - Scan Baseline Lifecycle", () => {
+  beforeEach(() => { mkdirSync(TEST_DIR, { recursive: true }); });
+  afterEach(() => { rmSync(TEST_DIR, { recursive: true, force: true }); });
+
+  const baselinePath = () => join(TEST_DIR, ".guardvibe-baseline.json");
+
+  it("--save-baseline records the config fingerprint of the run", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    writeFileSync(join(TEST_DIR, ".guardviberc"), JSON.stringify({
+      rules: { disable: ["VG001"] },
+      scan: { exclude: ["node_modules"], maxFileSize: 4096 },
+    }), "utf-8");
+
+    const { exitCode } = runCLI(["scan", ".", "--save-baseline", "--format", "json"]);
+    assert.equal(exitCode, 0);
+
+    const saved = JSON.parse(readFileSync(baselinePath(), "utf-8"));
+    assert(saved.metadata?.configFingerprint, "baseline must carry the config fingerprint");
+    assert.deepStrictEqual(saved.metadata.configFingerprint.rules.disable, ["VG001"]);
+    assert.deepStrictEqual(saved.metadata.configFingerprint.scan.exclude, ["node_modules"]);
+    assert.equal(saved.metadata.configFingerprint.scan.maxFileSize, 4096);
+    assert.equal(saved.baselineDiff, undefined, "a saved baseline is a snapshot, not a comparison report");
+    assert.equal(saved.baselineInfo, undefined);
+    assert.equal(saved.summary.baselineStatus, undefined);
+  });
+
+  it("--baseline with unchanged config reports fresh; stale=false", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    const baseline = join(TEST_DIR, "base.json");
+    runCLI(["scan", ".", "--save-baseline", baseline, "--format", "json"]);
+
+    const { stdout, exitCode } = runCLI(["scan", ".", "--format", "json", "--baseline", baseline]);
+    assert.equal(exitCode, 0);
+    const report = JSON.parse(stdout);
+    assert.equal(report.summary.baselineStatus, "fresh");
+    assert.equal(report.summary.baselineStale, false);
+  });
+
+  it("--baseline after a config change marks the baseline stale in JSON summary", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    const baseline = join(TEST_DIR, "base.json");
+    runCLI(["scan", ".", "--save-baseline", baseline, "--format", "json"]); // no .guardviberc yet
+
+    // Adding an exclusion changes scan scope → old baseline is stale.
+    writeFileSync(join(TEST_DIR, ".guardviberc"), JSON.stringify({
+      scan: { exclude: ["generated"] },
+    }), "utf-8");
+
+    const { stdout, exitCode } = runCLI(["scan", ".", "--format", "json", "--baseline", baseline]);
+    assert.equal(exitCode, 0, "a stale baseline is reported, not fatal");
+    const report = JSON.parse(stdout);
+    assert.equal(report.summary.baselineStatus, "stale");
+    assert.equal(report.summary.baselineStale, true);
+    assert.match(report.summary.baselineStaleReasons.join("\n"), /scan\.exclude: added "generated"/);
+    assert(report.summary.baselineRegenerateCommand.includes("--save-baseline"), "hint must be runnable");
+    assert(report.baselineDiff, "diff is still surfaced for a stale baseline (never silently filtered)");
+    assert.equal(report.baselineDiff.stale, true);
+  });
+
+  it("--baseline after a config change marks the baseline stale in markdown", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    const baseline = join(TEST_DIR, "base.json");
+    runCLI(["scan", ".", "--save-baseline", baseline, "--format", "json"]);
+    writeFileSync(join(TEST_DIR, ".guardviberc"), JSON.stringify({
+      rules: { disable: ["VG014"] },
+    }), "utf-8");
+
+    const { stdout, exitCode } = runCLI(["scan", ".", "--baseline", baseline]);
+    assert.equal(exitCode, 0);
+    assert.match(stdout, /STALE BASELINE/);
+    assert.match(stdout, /This baseline is STALE/);
+    assert.match(stdout, /rules\.disable: added "VG014"/);
+    assert(stdout.includes(`--save-baseline ${baseline}`), "prints the regeneration command for this baseline");
+  });
+
+  it("--baseline with a missing file exits 1 instead of treating it as empty", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    const missing = join(TEST_DIR, "no-such-baseline.json");
+
+    const { stdout, exitCode } = runCLI(["scan", ".", "--format", "json", "--baseline", missing]);
+    assert.equal(exitCode, 1, "missing baseline must fail the command");
+    assert.match(stdout, /[ERR]/);
+    assert.match(stdout, /Baseline file could not be read or parsed/);
+  });
+
+  it("--baseline with corrupted JSON exits 1 instead of treating it as empty", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    const corrupted = join(TEST_DIR, "corrupted.json");
+    writeFileSync(corrupted, "{ this is not json", "utf-8");
+
+    const { stdout, exitCode } = runCLI(["scan", ".", "--format", "json", "--baseline", corrupted]);
+    assert.equal(exitCode, 1);
+    assert.match(stdout, /Baseline file could not be read or parsed/);
+  });
+
+  it("--output and --save-baseline write distinct artifacts that do not overwrite each other", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    const reportPath = join(TEST_DIR, "report.json");
+
+    const { exitCode } = runCLI([
+      "scan", ".", "--format", "json", "--output", reportPath, "--save-baseline",
+    ]);
+    assert.equal(exitCode, 0);
+
+    assert(existsSync(reportPath), "report written");
+    assert(existsSync(baselinePath()), "baseline written");
+
+    const report = JSON.parse(readFileSync(reportPath, "utf-8"));
+    const baseline = JSON.parse(readFileSync(baselinePath(), "utf-8"));
+    // Both artifacts come from the same scan (same scanId), but they are distinct
+    // files with distinct shapes: the report is a full scan result, while the
+    // baseline is a snapshot stripped of comparison metadata.
+    assert(typeof report.summary === "object");
+    assert(typeof baseline.summary === "object");
+    assert(report.baselineDiff === undefined, "report has no diff when --baseline was not used");
+    assert(baseline.metadata.configFingerprint, "baseline carries the fingerprint");
+    assert.equal(baseline.summary.baselineStatus, undefined, "baseline snapshot has no comparison status");
+  });
+
+  it("--save-baseline alongside --baseline stores a snapshot, not the comparison report", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    const oldBaseline = join(TEST_DIR, "old.json");
+    runCLI(["scan", ".", "--save-baseline", oldBaseline, "--format", "json"]);
+
+    const newBaseline = join(TEST_DIR, "new.json");
+    const { exitCode } = runCLI([
+      "scan", ".", "--format", "json", "--baseline", oldBaseline, "--save-baseline", newBaseline,
+    ]);
+    assert.equal(exitCode, 0);
+
+    const saved = JSON.parse(readFileSync(newBaseline, "utf-8"));
+    assert.equal(saved.baselineDiff, undefined, "saved baseline must not embed the comparison it just ran");
+    assert.equal(saved.baselineInfo, undefined);
+    assert.equal(saved.summary.baselineStatus, undefined);
+    assert(saved.metadata.configFingerprint, "saved baseline still carries its own fingerprint");
+  });
+
+  it("refuses --output pointing at the same file as --save-baseline", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    const samePath = join(TEST_DIR, "same.json");
+    const { stdout, exitCode } = runCLI([
+      "scan", ".", "--format", "json", "--output", samePath, "--save-baseline", samePath,
+    ]);
+    assert.equal(exitCode, 1, "clobbering one artifact with the other must be refused");
+    assert.match(stdout, /same file/);
+  });
+
+  it("--save-baseline still only writes under --format json", () => {
+    writeFileSync(join(TEST_DIR, "app.js"), vulnFixture("eval-js"), "utf-8");
+    const { exitCode } = runCLI(["scan", ".", "--save-baseline"]);
+    assert.equal(exitCode, 0);
+    assert(!existsSync(baselinePath()), "markdown runs must not write a JSON baseline");
   });
 });
 
