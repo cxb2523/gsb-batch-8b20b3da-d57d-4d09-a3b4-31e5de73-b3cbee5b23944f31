@@ -1,7 +1,8 @@
 "use client";
 
+import Alert from "@/components/alert";
 import CreateJob from "@/components/create-job";
-import { useSearchParams } from "next/navigation";
+import { errorMessage, getJob } from "@/lib/api";
 import { useEffect, useState } from "react";
 import { stringify } from "yaml";
 
@@ -12,11 +13,17 @@ export default function Duplicate({
 }) {
   const id = searchParams.id;
   const [placeholder, setPlaceholder] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
 
   useEffect(() => {
-    fetch(`/api/jobs/${id}`)
-      .then((res) => res.json() as Promise<Job>)
-      .then((job) =>
+    if (!id) {
+      setErrorMsg("Missing job id.");
+      return;
+    }
+    let active = true;
+    getJob(id)
+      .then((job) => {
+        if (!active) return;
         setPlaceholder(
           stringify(
             {
@@ -32,11 +39,21 @@ export default function Duplicate({
             },
             { lineWidth: 0, blockQuote: true }
           )
-        )
-      );
-  }, []);
+        );
+      })
+      .catch((err) => {
+        if (!active) return;
+        setErrorMsg(errorMessage(err, "Failed to load the job to duplicate."));
+      });
+    return () => {
+      active = false;
+    };
+  }, [id]);
 
   return (
-    <CreateJob placeholder={placeholder} setPlaceholder={setPlaceholder} />
+    <>
+      <Alert message={errorMsg} onClose={() => setErrorMsg("")} />
+      <CreateJob placeholder={placeholder} setPlaceholder={setPlaceholder} />
+    </>
   );
 }

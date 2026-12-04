@@ -5,6 +5,8 @@ import { Dispatch, SetStateAction, useState } from "react";
 
 import { useRouter } from "next/navigation";
 import { Editor } from "@monaco-editor/react";
+import { createJob, errorMessage } from "@/lib/api";
+import useMountedRef from "@/lib/use-mounted-ref";
 import Alert from "./alert";
 
 export default function CreateJob({
@@ -15,7 +17,33 @@ export default function CreateJob({
   setPlaceholder: Dispatch<SetStateAction<string>>;
 }) {
   const [errorMsg, setErrorMsg] = useState("");
+  const [pending, setPending] = useState(false);
   const router = useRouter();
+  const mounted = useMountedRef();
+
+  const handleSubmit = () => {
+    if (pending) return;
+    setPending(true);
+    setErrorMsg("");
+    createJob(placeholder)
+      .then((data) => {
+        if (!mounted.current) return;
+        router.refresh();
+        if (data.cron) {
+          router.push(`/jobs`);
+        } else {
+          router.push(`/jobs/${data.id}`);
+        }
+      })
+      .catch((err) => {
+        if (!mounted.current) return;
+        // failure: stay on the page and keep the user's content so they
+        // can fix it and retry
+        setErrorMsg(errorMessage(err, "Failed to create the job."));
+        setPending(false);
+      });
+  };
+
   return (
     <>
       <div className="mt-8 flow-root">
@@ -28,35 +56,15 @@ export default function CreateJob({
               value={placeholder}
               onChange={(value) => setPlaceholder(value || "")}
             />
-            <Alert message={errorMsg} />
+            <Alert message={errorMsg} onClose={() => setErrorMsg("")} />
             <div className="flex gap-2 mt-4 justify-end">
               <button
                 type="button"
-                className="block rounded-md bg-black px-3 py-2 text-center text-sm font-semibold text-white shadow-sm hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
-                onClick={() => {
-                  fetch("/api/jobs", {
-                    method: "POST",
-                    body: placeholder,
-                    headers: {
-                      "content-type": "text/yaml",
-                    },
-                  })
-                    .then((res) => res.json())
-                    .then((data) => {
-                      if (data.message) {
-                        setErrorMsg(data.message);
-                      } else {
-                        router.refresh();
-                        if (data.cron) {
-                          router.push(`/jobs`);
-                        } else {
-                          router.push(`/jobs/${data.id}`);
-                        }
-                      }
-                    });
-                }}
+                disabled={pending}
+                className="block rounded-md bg-black px-3 py-2 text-center text-sm font-semibold text-white shadow-sm hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={handleSubmit}
               >
-                Submit
+                {pending ? "Submitting…" : "Submit"}
               </button>
               <Link href={"/jobs"}>
                 <button

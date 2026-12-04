@@ -4,18 +4,50 @@ import { Fragment, useRef, useState } from "react";
 import { Dialog, Transition } from "@headlessui/react";
 import { ExclamationTriangleIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
+import { cancelJob, errorMessage } from "@/lib/api";
+import useMountedRef from "@/lib/use-mounted-ref";
+import Alert from "./alert";
 
 export default function CancelJob({ job }: { job: Job }) {
   const cancelButtonRef = useRef(null);
   const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
   const router = useRouter();
+  const mounted = useMountedRef();
+
+  const handleConfirm = () => {
+    if (pending) return;
+    setPending(true);
+    setErrorMsg("");
+    cancelJob(job.id)
+      .then(() => {
+        if (!mounted.current) return;
+        // success: close the dialog and refresh so list & detail
+        // show the same up-to-date state
+        setOpen(false);
+        router.refresh();
+      })
+      .catch((err) => {
+        if (!mounted.current) return;
+        // failure: keep the dialog open so the user can retry
+        setErrorMsg(errorMessage(err, "Failed to cancel the job."));
+      })
+      .finally(() => {
+        if (!mounted.current) return;
+        setPending(false);
+      });
+  };
 
   return (
     <>
       <button
         type="button"
         className="rounded bg-red-50 px-2 py-1 text-xs font-semibold text-red-700 shadow-sm ring-1 ring-inset ring-red-600/40 hover:bg-red-200"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setErrorMsg("");
+          setOpen(true);
+        }}
       >
         Cancel
       </button>
@@ -24,7 +56,9 @@ export default function CancelJob({ job }: { job: Job }) {
           as="div"
           className="relative z-10"
           initialFocus={cancelButtonRef}
-          onClose={setOpen}
+          onClose={(value) => {
+            if (!pending) setOpen(value);
+          }}
         >
           <Transition.Child
             as={Fragment}
@@ -72,24 +106,23 @@ export default function CancelJob({ job }: { job: Job }) {
                       </div>
                     </div>
                   </div>
+                  <Alert
+                    message={errorMsg}
+                    onClose={() => setErrorMsg("")}
+                  />
                   <div className="mt-5 sm:ml-10 sm:mt-4 sm:flex sm:pl-4">
                     <button
                       type="button"
-                      className="inline-flex w-full justify-center rounded-md bg-red-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-red-500 sm:w-auto"
-                      onClick={() =>
-                        fetch(`/api/jobs/${job.id}/cancel`, { method: "PUT" })
-                          .then((res) => res.json())
-                          .then((data) => {
-                            router.refresh();
-                            setOpen(false);
-                          })
-                      }
+                      disabled={pending}
+                      className="inline-flex w-full justify-center rounded-md bg-red-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                      onClick={handleConfirm}
                     >
-                      Confirm
+                      {pending ? "Cancelling…" : "Confirm"}
                     </button>
                     <button
                       type="button"
-                      className="mt-3 inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 hover:bg-gray-50 sm:ml-3 sm:mt-0 sm:w-auto"
+                      disabled={pending}
+                      className="mt-3 inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 sm:ml-3 sm:mt-0 sm:w-auto"
                       onClick={() => setOpen(false)}
                       ref={cancelButtonRef}
                     >
