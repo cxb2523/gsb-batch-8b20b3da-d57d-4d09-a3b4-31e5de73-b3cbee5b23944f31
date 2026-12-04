@@ -1,0 +1,23 @@
+.git
+.pytest_cache
+web/node_modules
+web/.next
+__pycache__
+*.egg-info
+build
+*.pyc
+.venv
+venv
+.env
+.DS_Store
+README.md
+docs
+tests
+data
+# nginx.conf itself is bind-mounted at runtime, not baked in — only the
+# static "starting up" fallback page needs to reach the build context.
+nginx/nginx.conf
+docker-compose.yml
+Dockerfile
+mcp.json
+requirements-dev.txt

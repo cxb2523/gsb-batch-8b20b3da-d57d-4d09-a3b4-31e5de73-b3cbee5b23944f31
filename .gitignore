@@ -1,0 +1,85 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.agents
+# Virtual Environment
+venv/
+env/
+ENV/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Environment variables
+.env
+.env.local
+
+# Logs
+*.log
+
+# Docker
+docker-compose.override.yml
+
+# Streamlit
+.streamlit/
+
+# ChromaDB
+chroma_data/
+
+# Redis
+dump.rdb
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Temporary files
+*.tmp
+*.bak
+.cache/
+
+# Frontend (web/ — Next.js).
+# The trailing slash matches the directory at any depth, so a single rule is
+# enough for every workspace; do not re-declare these in a nested .gitignore.
+node_modules/
+
+# web/ build output and generated files
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
+# web/ local SQLite database
+*.db
+*.db-journal
+
+# Claude Code — the whole .claude/ directory stays local, never pushed
+.claude/
+# Local debugging override for host access to Redis/Chroma (docs/setup.md)
+compose.debug-ports.yml
+
+# Backups hold personal data (make backup)
+backups/

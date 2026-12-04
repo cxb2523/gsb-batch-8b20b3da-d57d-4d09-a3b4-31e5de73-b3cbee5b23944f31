@@ -1,0 +1,205 @@
+# Using LLM Dev Kit: documents and chat
+
+This guide covers the current version on `main`. It is for two kinds of
+people:
+
+- **The host** runs the stack, adds documents and lets other people in. This
+  needs a terminal, Docker and Ollama.
+- **Everyone else** signs in and chats in the browser. No setup is needed.
+
+If the stack is not running yet, the host starts with [setup.md](setup.md).
+
+## How it works
+
+The host uploads PDFs. Each one is split into chunks, embedded on the host's
+machine with `nomic-embed-text`, and stored in a single index that every user
+shares. When someone asks a question, the three closest chunks are retrieved,
+and the model is told to answer from those chunks only.
+
+## For the host
+
+The first account created on a new install is the **admin**. Register yours
+before anyone else does.
+
+Every command below needs a personal API key. In the web app, open the account
+menu (bottom left) → **API keys** → **Create**, copy the key (it is shown
+once), and keep it in a variable:
+
+```bash
+KEY=sk-ldk-...
+```
+
+### Add documents
+
+**Admins** can upload in the app: account menu → **Admin** → **Documents**,
+then drop PDFs onto the page. Cached answers are cleared after each upload.
+
+Anyone with the `user` role can also upload from the command line:
+
+```bash
+curl -H "Authorization: Bearer $KEY" -F "file=@handbook.pdf" \
+  http://localhost:8080/api/rag/ingest/pdf
+# {"chunks":12}
+```
+
+- **PDF only, up to 64 MB per file.** Text is read from the PDF's text layer
+  and there is no OCR: scanned pages add nothing, and a PDF with no text at
+  all is refused with a 400.
+- **Parsing has limits too.** A PDF can cost far more to read than its size
+  suggests, so a file with more than 2,000 pages, more than 4 million
+  characters of text, or that takes longer than 60 seconds to read is refused
+  with a 400 saying which limit it hit, and so is a document that would split
+  into more than 10,000 chunks. Split a very large document into parts. The
+  limits are the `loader.pdf` plugin's `max_pages`, `max_chars` and
+  `max_seconds` settings.
+- **Uploading the same file twice indexes it twice.** To replace a document,
+  clear the index and upload everything again.
+- **Cached answers follow the documents.** Answers are cached for an hour by
+  question, model and document revision. Every upload and every index clear
+  starts a new revision, so a repeated question is answered from the current
+  documents. You can still empty the cache by hand:
+
+  ```bash
+  curl -X POST -H "Authorization: Bearer $KEY" http://localhost:8080/api/rag/cache/clear
+  ```
+- **A vector-store outage is an error.** If the index cannot be searched, chat
+  returns `503` instead of answering without your documents.
+
+### Check and clear the index
+
+These need the admin role. The same actions are on **Admin** → **Documents**
+in the app; clearing the index there asks you to type `clear` first.
+
+```bash
+# how many chunks are indexed
+curl -H "Authorization: Bearer $KEY" http://localhost:8080/api/rag/documents/stats
+
+# remove every document, for every user
+curl -X POST -H "Authorization: Bearer $KEY" http://localhost:8080/api/rag/documents/clear
+```
+
+There is no way to remove a single document.
+
+### Roles
+
+| Role | Can |
+| --- | --- |
+| `viewer` | chat |
+| `user` | chat and add documents |
+| `admin` | everything, including clearing the index and the cache |
+
+Everyone after the first account is a `user`. To change someone's role, open
+the account menu → **Admin** → **Users**. The instance always keeps at least
+one admin.
+
+The admin console has its own navigation, separate from the chat:
+
+| Page | What it is for |
+| --- | --- |
+| **Overview** | Totals, questions per day for the last two weeks, service status, newest accounts |
+| **Users** | Search people, filter by role, change roles |
+| **API keys** | Every user's keys, with when each was last used; revoke a lost one |
+| **Documents** | Upload PDFs, see indexed chunks and cached answers, clear the cache or the index |
+| **Health & settings** | Each service's status, the configuration read from `.env`, and the models on offer, grouped by where they run |
+
+### Let other people in
+
+**On the same computer**, people open http://localhost:8080 and create an
+account.
+
+**From other computers on your network:**
+
+1. In `.env`, set:
+
+   ```bash
+   GATEWAY_BIND=0.0.0.0
+   WEB_PUBLIC_URL=http://<this-machine's-IP>:8080
+   ```
+
+   `WEB_PUBLIC_URL` must be the address people type into their browser. If it
+   is left as `localhost`, sign-in redirects them to their own machine.
+2. Run `docker compose up -d` to apply the change.
+3. Send people the address so they can create accounts.
+4. Once they have, set `ALLOW_REGISTRATION=false` and run
+   `docker compose up -d` again, so nobody else can sign up. There is no
+   invite system yet ([#17](https://github.com/sameeralam3127/llm-dev-kit/issues/17)).
+
+Every API needs a session or an API key, so nobody without an account can use
+your models or touch the index. Two things still need care:
+
+- **Anyone who registers can add documents**, and documents are shared. Keep
+  registration open only as long as it takes your team to sign up.
+- **Prefer single sign-on for a team.** With the `sso` profile, people sign in
+  with a Keycloak account you create, so there is no open registration at all.
+  The settings are in the "Single sign-on" section of `.env.example`.
+
+## For everyone: chatting
+
+1. Open the address the host gives you, for example
+   `http://192.168.1.20:8080`.
+2. Create an account. Passwords need at least 10 characters, including a
+   letter and a number.
+3. Type a question and press **Enter**. **Shift + Enter** starts a new line.
+   The answer appears as it is written; the stop button ends it early.
+
+Useful while chatting:
+
+- **Model:** pick one at the top right. Models run on the host's machine,
+  **except those whose names end in `-cloud`**, which send your question and
+  the matching document text to ollama.com.
+- **Edit** one of your messages to rewind the conversation to that point.
+  **Regenerate** an answer to try again; earlier answers stay reachable through
+  the `‹ 2/3 ›` arrows.
+- **Search:** <kbd>⌘K</kbd> (<kbd>Ctrl K</kbd> on Windows and Linux) searches
+  all your chats. <kbd>⇧⌘O</kbd> starts a new chat and <kbd>⌘B</kbd> hides the
+  sidebar.
+- **Organise:** pin chats, or put them in folders from the sidebar.
+- **Share:** the share button publishes a read-only copy of a chat. Anyone with
+  the link can read it without signing in, until you turn sharing off.
+
+### What to expect from answers
+
+- **When documents are indexed, answers come only from them.** If you ask about
+  something the documents do not cover, the model says so instead of answering
+  from general knowledge.
+- **When no documents are indexed,** it works as a general assistant.
+- **Ask specific questions.** Each answer sees only the three most relevant
+  passages, so "summarise everything" over a large document set covers only a
+  small part of it.
+- **The chat does not show which document an answer came from.** Ask the model
+  to quote the passage it used.
+
+### Who can see what
+
+- **Your chats are private to your account.** Other users cannot see them
+  unless you share a link.
+- **Documents are shared by everyone.** Anything one person's upload contains
+  can appear in anyone's answer. Per-user documents arrive in Phase 5
+  ([#15](https://github.com/sameeralam3127/llm-dev-kit/issues/15)).
+- **The host can read everything.** Chats are stored in a database on the
+  host's machine.
+
+## Other ways to ask questions
+
+Both of these use the same documents as the chat app.
+
+- **Any OpenAI SDK or client**, such as Open WebUI or LangChain: point it at
+  `http://<host>:8080/v1`, use the model `llama3.1`, and your own API key
+  (account menu → **API keys**). See [Use it from code](../README.md#use-it-from-code).
+- **Claude Desktop or another MCP client:** run
+  `docker compose --profile mcp run --rm -T mcp` as the server command, with
+  `LDK_API_KEY` set to your API key. It provides two tools, `ask_llm_dev_kit`
+  and `list_models`. See [Use it from code](../README.md#use-it-from-code).
+
+An API key acts as you, with your role. Revoke it from the same dialog; it
+stops working within a minute.
+
+## Current limits
+
+| Limit | Planned in |
+| --- | --- |
+| PDFs only, uploaded from the command line | [#15](https://github.com/sameeralam3127/llm-dev-kit/issues/15) |
+| One shared index; no deleting a single document; re-uploads duplicate | [#15](https://github.com/sameeralam3127/llm-dev-kit/issues/15) |
+| When documents are indexed, every chat answers from them only | Not planned yet |
+| No invites; the admin page has users, roles and health only | [#17](https://github.com/sameeralam3127/llm-dev-kit/issues/17) |
+| `-cloud` models leave the machine | [#13](https://github.com/sameeralam3127/llm-dev-kit/issues/13) |

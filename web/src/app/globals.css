@@ -1,0 +1,459 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* tailwind.config.ts's fontFamily falls back to these after var(--font-sans)
+       / var(--font-mono) — which must resolve to *something*, or the whole
+       font-family declaration is invalid at computed-value time and every
+       browser falls back to its serif default. System stacks, no network
+       dependency, no next/font — matches this project's local-first stance. */
+    --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+
+    /* Enterprise, light: neutral slate surfaces and one blue accent. Colours
+       are HSL triplets so Tailwind can add alpha. Primary is #2563eb, which
+       keeps white text above 5:1. */
+    --background: 0 0% 100%;
+    --foreground: 222 47% 11%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+
+    --primary: 221 83% 53%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 220 14% 96%;
+    --secondary-foreground: 222 47% 11%;
+
+    --muted: 220 14% 96%;
+    --muted-foreground: 220 9% 40%;
+
+    --accent: 220 14% 95%;
+    --accent-foreground: 222 47% 11%;
+
+    --destructive: 0 72% 45%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 220 13% 90%;
+    --input: 220 13% 84%;
+    --ring: 221 83% 53%;
+
+    --sidebar: 220 20% 98%;
+    --sidebar-foreground: 222 30% 18%;
+    --sidebar-accent: 220 14% 93%;
+    --sidebar-border: 220 13% 90%;
+
+    /* Panels over the page: near-opaque, with a hairline border. */
+    --glass: 0 0% 100%;
+    --glass-alpha: 0.94;
+    --glass-border: 220 13% 88%;
+    --glass-border-alpha: 1;
+
+    /* The faint dot grid behind the auth and share pages. */
+    --grid-alpha: 0.07;
+
+    --radius: 0.625rem;
+
+    /* The one chart hue: the accent, stepped per theme to pass the chart
+       lightness band and 3:1 against the card surface. */
+    --chart-1: 221 83% 53%;
+  }
+
+  /* Dark: a light blue (#579dff) under near-black text, as in Atlassian's dark
+     theme, so the accent passes contrast both as a fill and as link text. */
+  .dark {
+    --background: 220 16% 7%;
+    --foreground: 210 20% 95%;
+
+    --card: 220 14% 10%;
+    --card-foreground: 210 20% 95%;
+
+    --popover: 220 14% 11%;
+    --popover-foreground: 210 20% 95%;
+
+    --primary: 215 100% 67%;
+    --primary-foreground: 210 13% 12%;
+
+    --secondary: 220 12% 15%;
+    --secondary-foreground: 210 20% 92%;
+
+    --muted: 220 12% 14%;
+    --muted-foreground: 218 11% 65%;
+
+    --accent: 220 12% 16%;
+    --accent-foreground: 210 20% 96%;
+
+    --destructive: 0 72% 60%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 220 12% 17%;
+    --input: 220 12% 22%;
+    --ring: 215 100% 67%;
+
+    --sidebar: 220 16% 9%;
+    --sidebar-foreground: 210 16% 90%;
+    --sidebar-accent: 220 12% 16%;
+    --sidebar-border: 220 12% 15%;
+
+    --chart-1: 217 91% 60%;
+
+    --glass: 220 14% 10%;
+    --glass-alpha: 0.94;
+    --glass-border: 220 12% 18%;
+    --glass-border-alpha: 1;
+
+    --grid-alpha: 0.06;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    @apply antialiased;
+    /* Anchor links to a message should not hide it under the sticky header. */
+    scroll-padding-top: 5rem;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* A visible, consistent focus ring everywhere keyboard users land. */
+  :focus-visible {
+    @apply outline-none ring-2 ring-ring ring-offset-2 ring-offset-background;
+  }
+
+  ::selection {
+    @apply bg-primary/25;
+  }
+}
+
+@layer utilities {
+  /* Standard visually-hidden pattern: removed from view, kept for assistive tech. */
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--border));
+    border-radius: 9999px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Markdown / prose
+   Hand-rolled rather than @tailwindcss/typography: chat bubbles need much
+   tighter vertical rhythm than prose defaults, and the token colours have to
+   track the theme variables above.
+--------------------------------------------------------------------------- */
+
+.markdown-body {
+  @apply text-[0.9375rem] leading-7;
+}
+
+.markdown-body > * + * {
+  @apply mt-4;
+}
+
+.markdown-body h1 {
+  @apply mt-6 text-xl font-semibold tracking-tight;
+}
+.markdown-body h2 {
+  @apply mt-6 text-lg font-semibold tracking-tight;
+}
+.markdown-body h3 {
+  @apply mt-5 text-base font-semibold;
+}
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  @apply mt-4 text-sm font-semibold;
+}
+
+.markdown-body p {
+  @apply whitespace-pre-wrap break-words;
+}
+
+.markdown-body a {
+  @apply font-medium text-primary underline underline-offset-4 hover:no-underline;
+}
+
+.markdown-body ul {
+  @apply list-disc space-y-1.5 pl-6;
+}
+.markdown-body ol {
+  @apply list-decimal space-y-1.5 pl-6;
+}
+.markdown-body li > ul,
+.markdown-body li > ol {
+  @apply mt-1.5;
+}
+.markdown-body li::marker {
+  @apply text-muted-foreground;
+}
+
+.markdown-body blockquote {
+  @apply border-l-2 border-border pl-4 italic text-muted-foreground;
+}
+
+.markdown-body hr {
+  @apply border-border;
+}
+
+.markdown-body table {
+  @apply w-full border-collapse text-sm;
+}
+.markdown-body th,
+.markdown-body td {
+  @apply border border-border px-3 py-1.5 text-left align-top;
+}
+.markdown-body th {
+  @apply bg-muted font-semibold;
+}
+
+/* Inline code only — fenced blocks are rendered by CodeBlock. */
+.markdown-body :not(pre) > code {
+  @apply rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[0.85em];
+}
+
+.markdown-body pre {
+  @apply overflow-x-auto p-4 font-mono text-[0.8125rem] leading-6;
+}
+
+.markdown-body img {
+  @apply max-w-full rounded-md border border-border;
+}
+
+/* The caret that trails a streaming answer: at the end of the last paragraph,
+   heading or list item when there is one, otherwise after the whole answer. */
+.streaming-caret > :is(p, h1, h2, h3, h4, h5, h6, blockquote):last-child::after,
+.streaming-caret > :is(ul, ol):last-child > li:last-child::after,
+.streaming-caret:not(:has(> :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol):last-child))::after {
+  content: '';
+  @apply ml-0.5 inline-block h-4 w-[3px] translate-y-0.5 animate-caret-blink rounded-full align-baseline;
+  background-color: hsl(var(--primary));
+}
+
+/* ---------------------------------------------------------------------------
+   highlight.js — theme-aware token colours driven by the same variables.
+--------------------------------------------------------------------------- */
+
+.hljs-comment,
+.hljs-quote {
+  @apply italic text-muted-foreground;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-name,
+.hljs-type {
+  color: hsl(291 64% 52%);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-attribute,
+.hljs-meta .hljs-string {
+  color: hsl(142 52% 36%);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-link,
+.hljs-selector-attr {
+  color: hsl(24 90% 44%);
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-title.class_,
+.hljs-title.function_ {
+  color: hsl(217 85% 46%);
+}
+
+.hljs-built_in,
+.hljs-attr,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: hsl(190 80% 34%);
+}
+
+.hljs-deletion {
+  color: hsl(0 72% 48%);
+}
+
+.hljs-emphasis {
+  @apply italic;
+}
+.hljs-strong {
+  @apply font-semibold;
+}
+
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-literal,
+.dark .hljs-doctag,
+.dark .hljs-name,
+.dark .hljs-type {
+  color: hsl(291 76% 76%);
+}
+
+.dark .hljs-string,
+.dark .hljs-regexp,
+.dark .hljs-addition,
+.dark .hljs-attribute,
+.dark .hljs-meta .hljs-string {
+  color: hsl(142 60% 62%);
+}
+
+.dark .hljs-number,
+.dark .hljs-symbol,
+.dark .hljs-bullet,
+.dark .hljs-variable,
+.dark .hljs-template-variable,
+.dark .hljs-link,
+.dark .hljs-selector-attr {
+  color: hsl(30 95% 68%);
+}
+
+.dark .hljs-title,
+.dark .hljs-section,
+.dark .hljs-title.class_,
+.dark .hljs-title.function_ {
+  color: hsl(213 92% 74%);
+}
+
+.dark .hljs-built_in,
+.dark .hljs-attr,
+.dark .hljs-selector-id,
+.dark .hljs-selector-class {
+  color: hsl(187 72% 66%);
+}
+
+/* Respect a reduced-motion preference: kill decorative animation, keep layout. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Surfaces and accents. Flat colour, hairline borders, no glow: everything
+   here is quiet enough for a corporate desktop. The only loop is the
+   "Thinking" sweep, and it stops under prefers-reduced-motion (below).
+--------------------------------------------------------------------------- */
+
+@layer components {
+  .glass {
+    background-color: hsl(var(--glass) / var(--glass-alpha));
+    border-color: hsl(var(--glass-border) / var(--glass-border-alpha));
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+
+  .glass-border {
+    border-color: hsl(var(--glass-border) / var(--glass-border-alpha));
+  }
+
+  /* The accent as a fill, for primary actions and selection markers. */
+  .bg-brand {
+    background-color: hsl(var(--primary));
+    color: hsl(var(--primary-foreground));
+  }
+
+  /* "Thinking": a light sweep across muted text. */
+  .text-shimmer {
+    background-image: linear-gradient(
+      90deg,
+      hsl(var(--muted-foreground)) 0%,
+      hsl(var(--muted-foreground)) 35%,
+      hsl(var(--foreground)) 50%,
+      hsl(var(--muted-foreground)) 65%,
+      hsl(var(--muted-foreground)) 100%
+    );
+    background-size: 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: text-shimmer 2.2s linear infinite;
+  }
+}
+
+@keyframes text-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+
+/* A faint, static dot grid that fades out from the top. */
+.page-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(hsl(var(--foreground) / var(--grid-alpha)) 1px, transparent 1px);
+  background-size: 22px 22px;
+  -webkit-mask-image: radial-gradient(ellipse 80% 55% at 50% 0%, black, transparent);
+  mask-image: radial-gradient(ellipse 80% 55% at 50% 0%, black, transparent);
+}
+
+/* Theme switches reveal the new theme as a growing circle (see
+   lib/theme-transition.ts); the default cross-fade is turned off for it. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
