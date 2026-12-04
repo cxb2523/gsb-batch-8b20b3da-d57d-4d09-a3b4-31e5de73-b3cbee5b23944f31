@@ -7,6 +7,7 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "next lint",
+    "test": "node --import tsx --test tests/*.test.ts",
     "parse-resume": "tsx scripts/parse-resume.ts",
     "score": "tsx scripts/score-jobs.ts",
     "score:force": "tsx scripts/score-jobs.ts --force",

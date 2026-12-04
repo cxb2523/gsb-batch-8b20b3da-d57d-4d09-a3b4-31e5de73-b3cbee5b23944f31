@@ -1,5 +1,6 @@
 import { Job, Resume, DashboardStats, ResumeThemeConfig, ResumeStyleSetting, AppSettings, CoverLetter, CoverLetterTone, JobSearchMode } from "@/types";
 import { DEFAULT_THEME_CONFIG } from "@/lib/resume-presets";
+import { appendStatusHistoryEntry, parseStatusHistory } from "@/lib/applied-status";
 import { createSupabaseServerClient, createSupabaseStaticClient } from "@/utils/supabase/server";
 import { unstable_cache } from "next/cache";
 import { PostgrestError } from "@supabase/supabase-js";
@@ -713,6 +714,87 @@ export async function updateJobById(
     throw new Error(error.message);
   }
   return data as Job | null; // Cast to Job or null
+}
+
+/**
+ * Atomically updates a job's status and appends to its status_history.
+ *
+ * Uses the `update_job_status` Postgres function (migration
+ * 20261205_01_atomic_job_status_update), which computes the new history from
+ * the latest committed row under a row lock: concurrent updates serialize, no
+ * history entry is lost, and duplicate transitions to the same target status
+ * collapse into a single entry.
+ *
+ * Falls back to a read-modify-write cycle (with the same dedup rule) when the
+ * RPC is not installed yet, so the app keeps working before migrations run.
+ */
+export async function updateJobStatus(
+  job_id: string,
+  status: string,
+  options: { note?: string; at?: string } = {},
+): Promise<Job | null> {
+  const supabase = await createSupabaseServerClient();
+  const at = options.at ?? new Date().toISOString();
+  const note = options.note && options.note.trim() ? options.note.trim() : null;
+
+  const { data, error } = await supabase.rpc("update_job_status", {
+    p_job_id: job_id,
+    p_status: status,
+    p_at: at,
+    p_note: note,
+  });
+
+  if (error) {
+    const rpcMissing =
+      error.code === "PGRST202" || // PostgREST: function not found in schema cache
+      error.code === "42883"; // Postgres: undefined_function
+    if (!rpcMissing) {
+      console.error("Supabase RPC update_job_status error:", error);
+      throw new Error(error.message);
+    }
+    console.warn(
+      "update_job_status RPC not installed; falling back to non-atomic status update. Run `npm run migrate`.",
+    );
+    const currentJob = await getJobById(job_id);
+    if (!currentJob) return null;
+    const history = appendStatusHistoryEntry(
+      parseStatusHistory(currentJob.status_history),
+      currentJob.status ?? null,
+      status,
+      at,
+      note ?? undefined,
+    );
+    return updateJobById(job_id, { status, status_history: history });
+  }
+
+  return (data as Job | null) ?? null;
+}
+
+/**
+ * Freezes the active theme configuration onto a customized resume, but only
+ * if it does not already have one. The `.is("theme_config", null)` guard makes
+ * the write conditional at the database level, so concurrent or repeated
+ * "applied" transitions can never overwrite an existing snapshot.
+ *
+ * @returns true when the snapshot was written, false when one already existed.
+ */
+export async function snapshotCustomizedResumeTheme(
+  resume_id: string,
+  themeConfig: ResumeThemeConfig,
+): Promise<boolean> {
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("customized_resumes")
+    .update({ theme_config: themeConfig })
+    .eq("id", resume_id)
+    .is("theme_config", null) // Only write when no snapshot exists yet
+    .select("id");
+
+  if (error) {
+    console.error("Supabase error snapshotting customized resume theme:", error);
+    throw new Error(error.message);
+  }
+  return (data?.length ?? 0) > 0;
 }
 
 /**

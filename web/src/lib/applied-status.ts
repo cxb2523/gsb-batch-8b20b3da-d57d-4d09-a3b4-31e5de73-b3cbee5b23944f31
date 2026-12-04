@@ -187,6 +187,35 @@ export function parseStatusHistory(raw: unknown): StatusHistoryEntry[] {
   );
 }
 
+/**
+ * Returns a new history array with a transition entry appended.
+ *
+ * Idempotent for duplicate/concurrent transitions: when the latest entry
+ * already targets `to`, the history is returned unchanged so repeated updates
+ * to the same status collapse into a single entry. This mirrors the dedup
+ * logic of the `update_job_status` Postgres function (migration
+ * 20261205_01_atomic_job_status_update) and is used by the client-side
+ * fallback path.
+ */
+export function appendStatusHistoryEntry(
+  history: StatusHistoryEntry[],
+  currentStatus: string | null | undefined,
+  to: string,
+  at: string,
+  note?: string
+): StatusHistoryEntry[] {
+  const lastEntry = history[history.length - 1];
+  if (lastEntry && lastEntry.to === to) return history;
+  const trimmedNote = note && note.trim() ? note.trim() : undefined;
+  const entry: StatusHistoryEntry = {
+    from: lastEntry ? lastEntry.to : currentStatus ?? null,
+    to,
+    at,
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+  };
+  return [...history, entry];
+}
+
 export function jobPostingUrl(job: Pick<Job, "job_id" | "provider">): string {
   return job.provider === "careers_future"
     ? `https://www.mycareersfuture.gov.sg/job/${job.job_id}`
