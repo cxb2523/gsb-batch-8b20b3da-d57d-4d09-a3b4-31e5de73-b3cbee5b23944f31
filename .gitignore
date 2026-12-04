@@ -1,0 +1,32 @@
+node_modules/
+build/
+*.tsbuildinfo
+.env
+.env.local
+.DS_Store
+.claude/
+.mcp.json
+SESSION-HANDOFF.md
+docs/superpowers/
+tests/qa/
+# GuardVibe (auto-added by guardvibe init)
+.claude.json
+CLAUDE.md
+# GuardVibe (auto-added by guardvibe init)
+GEMINI.md
+# GuardVibe (auto-added by guardvibe init)
+.cursor/
+.cursorrules
+# GuardVibe (auto-added by guardvibe init)
+.guardvibe/
+coverage/
+.mcpregistry_*
+docs/superpowers/
+.guardvibe-auto-update.disabled
+
+# Internal planning (not published)
+SEASON2-ROADMAP.md
+SEASON3-ROADMAP.md
+
+# local briefing output from scheduled runs
+outputs/

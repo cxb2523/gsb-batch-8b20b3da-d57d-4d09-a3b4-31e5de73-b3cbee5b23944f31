@@ -1,0 +1,289 @@
+/**
+ * secure_this — close the loop: scan → apply the exact fix → re-verify it landed.
+ *
+ * Every other GuardVibe surface *reports* findings; `secure_this` is the one that
+ * *guarantees the fix landed*. It scans a file, applies only the auto-applicable
+ * structured edits from `fix_code`, and after each edit re-scans and KEEPS the edit
+ * only if it (1) strictly reduces the finding set and (2) introduces no new finding.
+ * Any edit that fails either check is rolled back. The result carries a clear
+ * definition-of-done gate the agent must pass before claiming a task complete.
+ *
+ * Determinism: same code in → same code out (fixes applied in a fixed line/rule
+ * order; the verifier is the deterministic `analyzeFileSecurity`).
+ */
+import { analyzeFileSecurity } from "./file-security.js";
+import { fixCode, type FixSuggestion, type StructuredEdit } from "./fix-code.js";
+import type { Finding } from "./check-code.js";
+import type { SecurityRule } from "../data/rules/types.js";
+
+export interface AppliedFix {
+  ruleId: string;
+  ruleName: string;
+  severity: string;
+  line: number;
+  before: string;
+  after: string;
+}
+
+export interface RemainingFinding {
+  ruleId: string;
+  name: string;
+  severity: string;
+  line: number;
+  reason: "no_autofix" | "fix_rejected";
+  fix: string;
+  fixCode?: string;
+}
+
+export type SecureThisStatus = "clean" | "secured" | "partial" | "no_autofix";
+
+export interface SecureThisResult {
+  status: SecureThisStatus;
+  changed: boolean;
+  initialFindings: number;
+  finalFindings: number;
+  resolved: string[];
+  applied: AppliedFix[];
+  remaining: RemainingFinding[];
+  passes: number;
+  fixedCode: string;
+  definitionOfDone: { passed: boolean; message: string };
+  /**
+   * A runnable regression test that proves the resolved findings stay fixed.
+   * Deterministic scan-based proof (GuardVibe is the oracle): run on the vulnerable
+   * code it fails, on the fixed code it passes. Present only when fixes were applied.
+   */
+  proofTest?: string;
+}
+
+export interface SecureThisOptions {
+  framework?: string;
+  filePath?: string;
+  configDir?: string;
+  rules?: SecurityRule[];
+  /** Hard backstop on apply passes (each accepted edit removes >=1 finding). */
+  maxPasses?: number;
+}
+
+/** A line-independent identity for a finding: same vuln class + same matched text. */
+function keyOf(f: Finding): string {
+  return `${f.rule.id}\u0000${f.rule.severity}\u0000${f.match.trim()}`;
+}
+
+function isSubset(a: Set<string>, b: Set<string>): boolean {
+  for (const k of a) if (!b.has(k)) return false;
+  return true;
+}
+
+/**
+ * Generate a runnable regression test that proves the resolved rules stay fixed,
+ * using GuardVibe's deterministic scan as the oracle: it FAILS on the vulnerable
+ * code (the rule fires) and PASSES on the fixed code (the rule is gone). Honest by
+ * construction — a scan-based proof, not an exploit test.
+ */
+function generateProofTest(filePath: string | undefined, ruleIds: string[]): string {
+  const fileLabel = filePath ?? "the-file";
+  const idList = JSON.stringify(ruleIds);
+  return [
+    `// GuardVibe regression test — proves ${ruleIds.join(", ")} stay fixed in ${fileLabel}.`,
+    `// Deterministic scan-based proof (GuardVibe is the oracle), not an exploit test:`,
+    `// it FAILS on the vulnerable code and PASSES once the fix is in place.`,
+    `// Run with 'node --test'; needs guardvibe on PATH.`,
+    `import { test } from "node:test";`,
+    `import assert from "node:assert/strict";`,
+    `import { execFileSync } from "node:child_process";`,
+    ``,
+    `test(${JSON.stringify(`GuardVibe: ${fileLabel} stays free of ${ruleIds.join(", ")}`)}, () => {`,
+    `  const out = execFileSync("npx", ["guardvibe", "check", ${JSON.stringify(fileLabel)}, "--format", "json"], { encoding: "utf8" });`,
+    `  const findings = JSON.parse(out).findings ?? [];`,
+    `  for (const id of ${idList}) {`,
+    `    assert.ok(!findings.some((f) => (f.id ?? f.ruleId) === id), id + " regressed — it must stay resolved");`,
+    `  }`,
+    `});`,
+    ``,
+  ].join("\n");
+}
+
+/** Module specifier of an `import ... from "x"` line, for dedupe. */
+function importModule(imp: string): string | undefined {
+  return imp.match(/from\s+['"]([^'"]+)['"]/)?.[1];
+}
+
+/** Where to insert new imports: after the last existing import, else after a leading directive, else top. */
+function importInsertIndex(lines: string[]): number {
+  let idx = 0;
+  if (lines[0] && /^['"]use (client|server|strict)['"];?\s*$/.test(lines[0].trim())) idx = 1;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*import\s/.test(lines[i])) idx = i + 1;
+  }
+  return idx;
+}
+
+/** Apply a single structured edit (line-range replacement + any missing imports). */
+function applyStructuredEdit(code: string, edit: StructuredEdit): string {
+  const lines = code.split("\n");
+  if (edit.startLine < 1 || edit.endLine > lines.length || edit.startLine > edit.endLine) {
+    return code; // out-of-range — refuse, caller treats as no-op
+  }
+  // Safety: only replace when the recorded oldText still matches the current first line.
+  if (lines[edit.startLine - 1] !== edit.oldText && edit.startLine === edit.endLine) {
+    return code;
+  }
+  const replacement = edit.newText.split("\n");
+  lines.splice(edit.startLine - 1, edit.endLine - edit.startLine + 1, ...replacement);
+
+  if (edit.imports?.length) {
+    const existingModules = new Set(
+      lines.map(importModule).filter((m): m is string => !!m),
+    );
+    const missing = edit.imports.filter(imp => {
+      const mod = importModule(imp);
+      if (mod && existingModules.has(mod)) return false;
+      return !code.includes(imp.trim());
+    });
+    if (missing.length) {
+      const at = importInsertIndex(lines);
+      lines.splice(at, 0, ...missing.map(m => (m.trim().endsWith(";") ? m : `${m};`)));
+    }
+  }
+  return lines.join("\n");
+}
+
+function applicableFixes(
+  code: string,
+  language: string,
+  opts: SecureThisOptions,
+): FixSuggestion[] {
+  let parsed: { fixes?: FixSuggestion[] };
+  try {
+    parsed = JSON.parse(fixCode(code, language, opts.framework, opts.filePath, "json", opts.rules));
+  } catch {
+    return [];
+  }
+  const fixes = (parsed.fixes ?? []).filter(f => f.edit);
+  // Deterministic order, independent of fix_code's severity sort: line asc, then ruleId.
+  fixes.sort((a, b) => a.line - b.line || a.ruleId.localeCompare(b.ruleId));
+  return fixes;
+}
+
+/**
+ * Scan a file, apply only the fixes that verifiably land, and report a
+ * definition-of-done gate.
+ */
+export function secureThis(
+  code: string,
+  language: string,
+  opts: SecureThisOptions = {},
+): SecureThisResult {
+  const maxPasses = opts.maxPasses ?? 50;
+  const scan = (c: string): Finding[] =>
+    analyzeFileSecurity(c, language, opts.framework, opts.filePath, opts.configDir, opts.rules);
+
+  const initial = scan(code);
+  const initialFindings = initial.length;
+  const initialKeys = new Set(initial.map(keyOf));
+
+  if (initialFindings === 0) {
+    return {
+      status: "clean",
+      changed: false,
+      initialFindings: 0,
+      finalFindings: 0,
+      resolved: [],
+      applied: [],
+      remaining: [],
+      passes: 0,
+      fixedCode: code,
+      definitionOfDone: { passed: true, message: "No security findings — nothing to fix." },
+    };
+  }
+
+  let current = code;
+  const applied: AppliedFix[] = [];
+  const rejected = new Set<string>();
+  let passes = 0;
+
+  for (; passes < maxPasses; passes++) {
+    const before = scan(current);
+    if (before.length === 0) break;
+    const beforeKeys = new Set(before.map(keyOf));
+
+    let appliedThisPass = false;
+    for (const fix of applicableFixes(current, language, opts)) {
+      const edit = fix.edit!;
+      const fkey = `${fix.ruleId}\u0000${edit.oldText.trim()}`;
+      if (rejected.has(fkey)) continue;
+
+      const candidate = applyStructuredEdit(current, edit);
+      if (candidate === current) { rejected.add(fkey); continue; }
+
+      const after = scan(candidate);
+      const afterKeys = new Set(after.map(keyOf));
+      const strictlyFewer = after.length < before.length;
+      const noNew = isSubset(afterKeys, beforeKeys);
+
+      if (strictlyFewer && noNew) {
+        applied.push({
+          ruleId: fix.ruleId,
+          ruleName: fix.ruleName,
+          severity: fix.severity,
+          line: fix.line,
+          before: edit.oldText,
+          after: edit.newText,
+        });
+        current = candidate;
+        appliedThisPass = true;
+        break; // recompute fixes against the new code (line numbers shifted)
+      }
+      rejected.add(fkey);
+    }
+    if (!appliedThisPass) break;
+  }
+
+  const finalScan = scan(current);
+  const finalKeys = new Set(finalScan.map(keyOf));
+  const finalFindings = finalScan.length;
+
+  const resolved = [...new Set([...initialKeys].filter(k => !finalKeys.has(k)).map(k => k.split("\u0000")[0]))].sort();
+
+  const rejectedRuleIds = new Set([...rejected].map(k => k.split("\u0000")[0]));
+  const remaining: RemainingFinding[] = finalScan.map(f => ({
+    ruleId: f.rule.id,
+    name: f.rule.name,
+    severity: f.rule.severity,
+    line: f.line,
+    reason: rejectedRuleIds.has(f.rule.id) ? "fix_rejected" : "no_autofix",
+    fix: f.rule.fix,
+    fixCode: f.rule.fixCode,
+  }));
+
+  const changed = current !== code;
+  let status: SecureThisStatus;
+  if (finalFindings === 0) status = "secured";
+  else if (applied.length > 0) status = "partial";
+  else status = "no_autofix";
+
+  const passed = finalFindings === 0;
+  const message = passed
+    ? `Secured: ${applied.length} fix(es) applied and verified, ${finalFindings} findings remain.`
+    : `NOT done: ${finalFindings} finding(s) remain after ${applied.length} auto-fix(es). ` +
+      `Apply the manual fixes listed in 'remaining' and re-run secure_this until it passes.`;
+
+  // Proof-carrying fix (S3-2): a runnable regression test guarding the rules we resolved.
+  const appliedRuleIds = [...new Set(applied.map(a => a.ruleId))];
+  const proofTest = appliedRuleIds.length > 0 ? generateProofTest(opts.filePath, appliedRuleIds) : undefined;
+
+  return {
+    status,
+    changed,
+    initialFindings,
+    finalFindings,
+    resolved,
+    applied,
+    remaining,
+    passes,
+    fixedCode: current,
+    definitionOfDone: { passed, message },
+    proofTest,
+  };
+}
