@@ -88,11 +88,15 @@ export function useChatStream({
     }
   }, [data])
 
-  // Switching chats must not leave the previous stream writing into the new one.
+  // Switching chats must not leave the previous stream writing into the new
+  // one: abort it, and reset the status so the next chat never inherits a
+  // 'streaming' state from a turn that can no longer finish.
   useEffect(() => {
     return () => {
       abortRef.current?.abort()
       abortRef.current = null
+      setStatus('idle')
+      statusRef.current = 'idle'
     }
   }, [chatId])
 
@@ -103,6 +107,9 @@ export function useChatStream({
       abortRef.current?.abort()
       const controller = new AbortController()
       abortRef.current = controller
+      // Once this is false — stop, chat switch, or a newer turn — nothing this
+      // turn still holds may reach the screen or the shared status again.
+      const isCurrent = () => abortRef.current === controller
 
       setError(null)
       setStatus('submitting')
@@ -118,7 +125,13 @@ export function useChatStream({
       // into hundreds of renders a second and the tab stutters.
       const flush = () => {
         frame = null
-        if (!pending || !assistantId) return
+        if (!pending) return
+        // A stopped or superseded turn drops its tail instead of writing it
+        // into whatever conversation is on screen now.
+        if (!assistantId || !isCurrent()) {
+          pending = ''
+          return
+        }
 
         const chunk = pending
         pending = ''
@@ -135,8 +148,20 @@ export function useChatStream({
         frame ??= requestAnimationFrame(flush)
       }
 
+      // Throw away everything still buffered: unflushed tokens and the queued
+      // animation frame carrying them.
+      const discardPending = () => {
+        pending = ''
+        if (frame !== null) {
+          cancelAnimationFrame(frame)
+          frame = null
+        }
+      }
+
       try {
         for await (const event of streamChat(payload, controller.signal)) {
+          // A stale turn stops consuming; its buffer is dropped in `finally`.
+          if (!isCurrent()) break
           switch (event.type) {
             case 'meta': {
               assistantId = event.assistantMessageId
@@ -196,18 +221,21 @@ export function useChatStream({
           }
         }
       } catch (caught) {
-        if (frame !== null) cancelAnimationFrame(frame)
-        if (!isAbortError(caught)) {
+        if (!isAbortError(caught) && isCurrent()) {
           const failure =
             caught instanceof Error ? caught : new Error('Something went wrong')
           setError(failure)
           toast.error('Generation failed', { description: failure.message })
         }
       } finally {
-        if (frame !== null) cancelAnimationFrame(frame)
-        setStatus('idle')
-        statusRef.current = 'idle'
-        abortRef.current = null
+        discardPending()
+        // Only the live turn may reset shared state; a stale one (stopped,
+        // chat switched, superseded) leaves it to whoever replaced it.
+        if (isCurrent()) {
+          abortRef.current = null
+          setStatus('idle')
+          statusRef.current = 'idle'
+        }
 
         // Pull the authoritative rows (ids, versions, truncation) and refresh
         // the sidebar, whose titles and ordering just changed.
@@ -307,9 +335,22 @@ export function useChatStream({
   )
 
   const stop = useCallback(() => {
-    abortRef.current?.abort()
+    const controller = abortRef.current
+    if (!controller) return
+
+    // Detach before aborting: the unwinding turn is now stale, so its buffered
+    // tokens and queued frames are dropped and its `finally` leaves the status
+    // alone. The server persists the partial answer when the stream cancels.
     abortRef.current = null
-  }, [])
+    controller.abort()
+
+    setStatus('idle')
+    statusRef.current = 'idle'
+
+    // Pull the authoritative rows back down — the partial answer included.
+    void queryClient.invalidateQueries({ queryKey: queryKeys.chat(chatId) })
+    void queryClient.invalidateQueries({ queryKey: ['chats'] })
+  }, [chatId, queryClient])
 
   return {
     chat: data,

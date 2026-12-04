@@ -53,8 +53,15 @@ export async function POST(request: Request) {
       let accumulated = ''
       let closed = false
 
+      // A cancel is the browser going away — Stop, navigation, refresh. The
+      // request aborts, or the response stream itself gets cancelled; either
+      // way it is a user decision, never an upstream failure.
+      const isCancelled = () => request.signal.aborted || upstream.signal.aborted
+
       const safeEnqueue = (event: StreamEvent) => {
-        if (closed) return
+        // After a cancel no delta/done/error frame may leave — the client is
+        // gone — but the persistence below must still run to completion.
+        if (closed || isCancelled()) return
         try {
           controller.enqueue(frame(event))
         } catch {
@@ -85,7 +92,10 @@ export async function POST(request: Request) {
           safeEnqueue({ type: 'delta', text: delta })
         }
       } catch (error) {
-        if (!request.signal.aborted) {
+        // Only a genuine upstream failure becomes an error. An abort the
+        // client caused (request aborted, or the stream's cancel() propagated
+        // to `upstream`) is a cancel and stays out of the failure path.
+        if (!isCancelled()) {
           const apiError = toApiError(
             error instanceof ProviderError
               ? error
@@ -98,9 +108,13 @@ export async function POST(request: Request) {
         }
       }
 
-      const cancelled = request.signal.aborted || upstream.signal.aborted
+      const cancelled = isCancelled()
+      // Both a cancel and a failure leave the answer incomplete.
       const truncated = cancelled || Boolean(failure)
 
+      // Persist whatever arrived in every outcome — success, cancel, failure —
+      // so a partial answer is never silently lost. A cancel stores no error:
+      // it was the user's choice, not something to flag on the message.
       try {
         await finalizeAssistantMessage({
           messageId: prepared.assistantMessageId,
@@ -108,17 +122,20 @@ export async function POST(request: Request) {
           content: accumulated,
           model: prepared.model,
           truncated,
-          // A stopped generation is a user decision, not an error to flag.
-          error: failure && !cancelled ? failure.message : null,
+          error: failure ? failure.message : null,
         })
       } catch (error) {
         console.error('[chat] failed to persist assistant message', error)
       }
 
-      if (failure && !cancelled) {
-        safeEnqueue({ type: 'error', message: failure.message, code: failure.code })
-      } else {
-        safeEnqueue({ type: 'done', content: accumulated, truncated })
+      // Only a genuine upstream failure earns an error frame; after a cancel
+      // nothing more is sent at all.
+      if (!cancelled) {
+        if (failure) {
+          safeEnqueue({ type: 'error', message: failure.message, code: failure.code })
+        } else {
+          safeEnqueue({ type: 'done', content: accumulated, truncated })
+        }
       }
 
       closed = true
