@@ -1,0 +1,98 @@
+{
+  "name": "@rubixstudios/payload-media",
+  "version": "3.0.2",
+  "description": "A Payload CMS plugin that integrates with stock image and video providers including Unsplash, Pexels and Pixabay.",
+  "license": "MIT",
+  "author": "Rubix Studios <hello@rubixstudios.com.au> (https://rubixstudios.com.au)",
+  "homepage": "https://rubixstudios.com.au",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rubix-studios-pty-ltd/payload-media.git"
+  },
+  "bugs": {
+    "url": "https://github.com/rubix-studios-pty-ltd/payload-media/issues"
+  },
+  "maintainers": [
+    {
+      "name": "Rubix Studios",
+      "email": "hello@rubixstudios.com.au",
+      "url": "https://rubixstudios.com.au"
+    }
+  ],
+  "type": "module",
+  "keywords": [
+    "payload",
+    "payloadcms",
+    "stock",
+    "media",
+    "image",
+    "video",
+    "plugin",
+    "typescript",
+    "react",
+    "nextjs"
+  ],
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "import": "./dist/exports/client.js",
+      "types": "./dist/exports/client.d.ts",
+      "default": "./dist/exports/client.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "pnpm build:types && pnpm build:swc && pnpm build:assets",
+    "build:swc": "swc ./src -d ./dist --config-file .swcrc --strip-leading-paths",
+    "build:types": "tsc -p tsconfig.json",
+    "build:assets": "lightningcss --minify --output-file dist/components/search-drawer/style.css src/components/search-drawer/style.css",
+    "clean": "rimraf -g {dist,*.tsbuildinfo} && pnpm exec biome check --write && pnpm biome migrate --write",
+    "update": "pnpm self-update && pnpm update --latest && pnpm install && pnpm prune && pnpm dedupe && pnpm run clean",
+    "release": "semantic-release"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@payloadcms/ui": "^4.0.0-internal.ff27d6e",
+    "@semantic-release/changelog": "^7.0.0",
+    "@semantic-release/git": "^11.0.1",
+    "@swc/cli": "^0.8.2",
+    "@swc/core": "^1.16.22",
+    "@types/react": "^19.3.3",
+    "conventional-changelog-conventionalcommits": "^10.4.1",
+    "lightningcss-cli": "^1.33.0",
+    "payload": "^4.0.0-internal.ff27d6e",
+    "rimraf": "^6.1.4",
+    "semantic-release": "^26.0.1",
+    "typescript": "^7.0.2"
+  },
+  "peerDependencies": {
+    "payload": "^4.0.0-beta.12"
+  },
+  "engines": {
+    "node": ">=24.22.3 <25 || >=26.13.1",
+    "pnpm": ">=10"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "import": "./dist/index.js",
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "packageManager": "pnpm@12.26.0"
+}
