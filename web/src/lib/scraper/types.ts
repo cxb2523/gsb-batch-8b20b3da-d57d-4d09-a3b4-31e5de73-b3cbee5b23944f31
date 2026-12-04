@@ -1,0 +1,104 @@
+import type { LinkedInRelevanceStrictness, LinkedInSortBy } from "@/types";
+
+export interface ScrapedJob {
+  job_id: string;
+  company: string | null;
+  job_title: string | null;
+  level: string | null;
+  location: string | null;
+  description: string | null;
+  provider: "linkedin" | "careers_future" | "greenhouse" | "lever" | "ashby" | "remote_ok" | "imported" | string;
+  posted_at?: string | null;
+  salary_min?: number | null;
+  salary_max?: number | null;
+  salary_currency?: string | null;
+  salary_period?: string | null;
+  workplace_type?: "remote" | "hybrid" | "onsite" | null;
+  application_url?: string | null;
+}
+
+export interface CandidateJob {
+  job_id: string;
+  job_title?: string | null;
+  company?: string | null;
+  location?: string | null;
+}
+
+export interface MergedCandidate extends CandidateJob {
+  matchedQueries: string[];
+  bestQueryIndex: number;
+  bestSearchRank: number;
+}
+
+export interface TriagedCandidate extends MergedCandidate {
+  deterministicScore: number;
+  llmScore?: number;
+  finalScore: number;
+  passed: boolean;
+  reason: string;
+  hardRejected?: boolean;
+}
+
+export interface TriageRejectionSample {
+  job_id: string;
+  job_title: string | null;
+  company: string | null;
+  reason: string;
+  score: number;
+}
+
+export interface LinkedInFunnelMetrics {
+  queries_executed: number;
+  strictness: LinkedInRelevanceStrictness;
+  sort_by: LinkedInSortBy;
+  discovered_raw: number;
+  unique_candidates: number;
+  skipped_already_in_db: number;
+  hard_rejected: number;
+  llm_triage_used: boolean;
+  passed_quality_floor: number;
+  rejected_below_floor: number;
+  details_fetched: number;
+  jobs_saved: number;
+  daily_cap: number;
+  remaining_quota: number;
+  per_query_yield: Record<string, { raw: number; selected: number }>;
+  sample_rejections: TriageRejectionSample[];
+}
+
+export interface LinkedInFunnelResult {
+  jobs: ScrapedJob[];
+  metrics: LinkedInFunnelMetrics;
+}
+
+export interface ScraperOptions {
+  source?: "all" | "linkedin" | "careers_future" | "ats" | "remote_ok";
+  query?: string;
+  limit?: number;
+  dryRun?: boolean;
+}
+
+export interface LinkedInConfig {
+  maxStart: number;
+  requestTimeoutSeconds: number;
+  maxRetries: number;
+  retryDelaySeconds: number;
+  detailFetchMinDelay: number;
+  detailFetchMaxDelay: number;
+  searchQueryMinDelay: number;
+  searchQueryMaxDelay: number;
+  location: string;
+  geoId: string | number;
+  jobType: string;
+  jobPostingDate: string;
+  f_WT: string;
+  sortBy?: LinkedInSortBy;
+  relevanceStrictness?: LinkedInRelevanceStrictness;
+}
+
+export interface CareersFutureConfig {
+  categories: string[];
+  employmentTypes: string[];
+  maxRetries: number;
+  requestTimeoutSeconds: number;
+}

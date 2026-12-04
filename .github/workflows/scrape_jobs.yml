@@ -1,0 +1,157 @@
+# .github/workflows/scrape_jobs.yml
+name: Daily Job Scraper
+
+on:
+  schedule:
+    # Runs hourly at minute 12 (off-peak to evaluate user's configured local timezone schedule)
+    - cron: "12 * * * *"
+  workflow_dispatch:
+
+jobs:
+  prepare-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.gatekeeper.outputs.should_run }}
+      include_linkedin: ${{ steps.get-queries.outputs.include_linkedin }}
+      include_careers_future: ${{ steps.get-queries.outputs.include_careers_future }}
+      include_ats: ${{ steps.get-queries.outputs.include_ats }}
+      include_remote_ok: ${{ steps.get-queries.outputs.include_remote_ok }}
+    steps:
+      - name: Checkout repository code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+
+      - name: Install dependencies
+        run: npm --prefix web install
+
+      - name: Apply pending database migrations
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run migrate
+
+      - name: Check schedule gatekeeper
+        id: gatekeeper
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: npm run check-schedule
+
+      - name: Extract search queries and sources from Supabase
+        id: get-queries
+        if: ${{ steps.gatekeeper.outputs.should_run == 'true' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        # Runs inside web/ (via npm --prefix) so tsx finds web/tsconfig.json and resolves the `@/*` alias.
+        run: npm run get-scrape-matrix
+
+  scrape-linkedin:
+    needs: prepare-matrix
+    if: ${{ needs.prepare-matrix.outputs.should_run == 'true' && needs.prepare-matrix.outputs.include_linkedin == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+
+      - name: Install dependencies
+        run: npm --prefix web install
+
+      - name: Run LinkedIn scraper
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run scrape -- --source linkedin
+
+  scrape-careers-future:
+    needs: prepare-matrix
+    if: ${{ needs.prepare-matrix.outputs.should_run == 'true' && needs.prepare-matrix.outputs.include_careers_future == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+
+      - name: Install dependencies
+        run: npm --prefix web install
+
+      - name: Run CareersFuture scraper
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run scrape -- --source careers_future
+
+  scrape-ats:
+    needs: prepare-matrix
+    if: ${{ needs.prepare-matrix.outputs.should_run == 'true' && needs.prepare-matrix.outputs.include_ats == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+
+      - name: Install dependencies
+        run: npm --prefix web install
+
+      - name: Run Direct ATS scraper
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run scrape -- --source ats
+
+  scrape-remote-ok:
+    needs: prepare-matrix
+    if: ${{ needs.prepare-matrix.outputs.should_run == 'true' && needs.prepare-matrix.outputs.include_remote_ok == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+
+      - name: Install dependencies
+        run: npm --prefix web install
+
+      - name: Run RemoteOK scraper
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run scrape -- --source remote_ok

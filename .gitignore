@@ -1,0 +1,26 @@
+# --- Local Resumes & Output Files ---
+resume.pdf
+resume.json
+/customized_resumes/
+customized_resume_*.pdf
+*.log
+
+# --- Environment & Secrets ---
+.env
+.env.*
+!.env.example
+web/.env.local
+web/.env*.local
+
+# --- Next.js & Node ---
+web/node_modules/
+node_modules/
+web/.next/
+web/out/
+web/*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.DS_Store
+*.pem

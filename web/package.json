@@ -1,0 +1,62 @@
+{
+  "name": "jobs-scrapper-web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build --webpack",
+    "start": "next start",
+    "lint": "next lint",
+    "parse-resume": "tsx scripts/parse-resume.ts",
+    "score": "tsx scripts/score-jobs.ts",
+    "score:force": "tsx scripts/score-jobs.ts --force",
+    "customize": "tsx scripts/customize-resumes.ts",
+    "manage": "tsx scripts/job-manager.ts",
+    "scrape": "tsx scripts/scrape-jobs.ts",
+    "scrape:force": "tsx scripts/scrape-jobs.ts --force",
+    "check-schedule": "tsx scripts/check-schedule.ts",
+    "get-scrape-matrix": "tsx scripts/get-scrape-matrix.ts",
+    "migrate": "tsx scripts/migrate.ts",
+    "test:scraper": "tsx scripts/test-scraper.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
+    "@google/genai": "^3.6.1",
+    "@supabase/ssr": "^0.9.0",
+    "@supabase/supabase-js": "^2.99.0",
+    "@types/pdfkit": "^0.17.5",
+    "cheerio": "^1.2.0",
+    "impit": "^0.14.7",
+    "lucide-react": "^0.577.0",
+    "next": "^16.4.6",
+    "node-html-markdown": "^2.0.0",
+    "openai": "^7.67.0",
+    "pdfkit": "^0.17.2",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "react-markdown": "^10.1.0",
+    "react-pdf": "^10.4.1",
+    "remark-gfm": "^4.0.1",
+    "tweetsodium": "^0.0.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/forms": "^0.5.11",
+    "@tailwindcss/postcss": "^4.2.1",
+    "@tailwindcss/typography": "^0.5.19",
+    "@types/node": "^25.4.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "dotenv": "^18.0.9",
+    "tailwindcss": "^4.1.5",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "baseline-browser-mapping": "^2.11.0",
+    "postcss": "^8.5.23",
+    "postcss-selector-parser": "^6.1.5",
+    "source-map-js": "^1.2.2",
+    "nanoid": "^3.3.18",
+    "ws": "^8.21.0"
+  }
+}

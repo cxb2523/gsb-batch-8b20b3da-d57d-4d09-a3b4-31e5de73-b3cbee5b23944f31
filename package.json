@@ -1,0 +1,22 @@
+{
+  "name": "job-scraper-monorepo",
+  "version": "2.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix web run dev",
+    "build": "npm --prefix web run build",
+    "start": "npm --prefix web run start",
+    "install:web": "npm --prefix web install",
+    "scrape": "npm --prefix web run scrape --",
+    "scrape:force": "npm --prefix web run scrape -- --force",
+    "score:force": "npm --prefix web run score -- --force",
+    "check-schedule": "npm --prefix web run check-schedule --",
+    "get-scrape-matrix": "npm --prefix web run get-scrape-matrix --",
+    "migrate": "npm --prefix web run migrate --",
+    "test:scraper": "npm --prefix web run test:scraper --",
+    "score": "npm --prefix web run score --",
+    "customize": "npm --prefix web run customize --",
+    "manage": "npm --prefix web run manage --",
+    "parse-resume": "npm --prefix web run parse-resume --"
+  }
+}

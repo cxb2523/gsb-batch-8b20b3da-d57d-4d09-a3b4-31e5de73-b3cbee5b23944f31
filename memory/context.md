@@ -1,0 +1,363 @@
+# JobTrack: System Architecture & Technical Context
+
+> **Single Source of Truth for AI Coding Agents and Developers**  
+> *Last Updated: December 2026*
+
+---
+
+## 1. System Overview
+
+**JobTrack** is an autonomous job discovery, AI suitability evaluation, resume customization, and ATS typesetting platform. It consists of:
+1. **TypeScript Scraping Engine (`web/src/lib/scraper/` & `web/scripts/scrape-jobs.ts`)**: Collects job listings from LinkedIn (via guest endpoints with `impit` native Chrome TLS/JA3/JA4 fingerprint impersonation), CareersFuture (typed REST API), Direct ATS job boards (Greenhouse, Lever, Ashby for target dream companies), and RemoteOK open feeds into Supabase PostgreSQL with local `node-html-markdown` conversion. Eliminates Python runtimes and pip dependencies completely.
+2. **Fullstack Next.js Application (`web/`)**: Provides an interactive setup wizard, master resume studio, ATS visual theme designer, job dashboard, and REST API route handlers.
+3. **TypeScript Batch Workers (`web/scripts/`)**: Autonomous worker processes for scraping, AI job scoring, custom resume generation, posting expiration checks, and master resume parsing.
+4. **Supabase Backend**: Hosts application data (`jobs`, `base_resume`, `customized_resumes`, `resume_style_settings`, `app_settings`, `linkedin_geo_locations`). Storage buckets are deprecated in favor of on-demand in-memory PDF streaming.
+5. **GitHub Actions CI/CD (`.github/workflows/`)**: Automates scheduled scraping, scoring, tailoring, and maintenance workflows on cron schedules.
+
+---
+
+## 2. Architectural Boundaries & Component Roles
+
+```mermaid
+graph TD
+    subgraph ScraperEngine ["TypeScript Scraper Engine (web/src/lib/scraper/)"]
+        S[scrape-jobs.ts] -->|HTML to Markdown via node-html-markdown| S_MD[Clean Markdown Job Postings]
+        S -->|Dynamic Settings| DB[(Supabase PostgreSQL)]
+    end
+
+    subgraph FullstackWebApp ["Fullstack Next.js App (web/)"]
+        UI[Next.js 16 App Router UI] -->|App Pages| Pages["/setup, /settings, /resume-studio, /jobs"]
+        API[API Route Handlers] -->|/api/*| DB
+        LLM[Unified LLM Gateway<br/>web/src/lib/llm/gateway.ts] -->|Gemini / OpenAI / Anthropic / Fireworks / OpenAI-Compat| AI_OPS[Scoring & Tailoring]
+        PDF[ATS Typesetting Engine<br/>web/src/lib/pdf.ts] -->|PDFKit 1:1 Engine| RES_PDF[ATS PDF Resumes]
+    end
+
+    subgraph BatchWorkers ["TypeScript Automation Workers (web/scripts/)"]
+        W0[scrape-jobs.ts] -->|Collect Postings| DB
+        W1[score-jobs.ts] -->|Evaluate Fit 0-100| DB
+        W2[customize-resumes.ts] -->|Tailor & Snapshot Theme| DB
+        W3[job-manager.ts] -->|Check Availability & Expire| DB
+        W4[parse-resume.ts] -->|Parse PDF to JSON| DB
+    end
+
+    subgraph Automation ["GitHub Actions"]
+        GH[Cron Workflows] --> BatchWorkers
+    end
+```
+
+### Critical Boundaries
+1. **No Python Web Server**:
+   - There is **no** Flask, FastAPI, Django, or Python HTTP server in this project.
+   - All REST API endpoints and server routes are Next.js Route Handlers located under [`web/src/app/api/`](web/src/app/api/).
+2. **Scraping Engine 100% in TypeScript**:
+   - Built in TypeScript under [`web/src/lib/scraper/`](web/src/lib/scraper/) and executed via [`web/scripts/scrape-jobs.ts`](web/scripts/scrape-jobs.ts) (`npm run scrape`). It uses `impit` for browser TLS (JA3/JA4) impersonation on LinkedIn, `cheerio` for fast HTML parsing, Direct ATS company board scraping (Greenhouse, Lever, Ashby), RemoteOK smart concept/synonym matching on tech-focused feeds (`?tag=engineer`, `?tag=dev`), and `node-html-markdown` for local Markdown conversion with zero LLM API cost. Direct ATS public APIs (Ashby, Greenhouse, Lever) and Schema.org `JobPosting` JSON-LD are also shared with the interactive Job Importer (`/api/jobs/import`) to reliably extract full descriptions from JavaScript-rendered SPAs.
+   - **Smart Global Funnel (`linkedin.ts`, `careers-future.ts`, `title-relevance.ts`, `linkedin-triage.ts`)**: Replaces equal per-query quota slicing (`dailyCap / N`) with a global Phase 1 -> Hybrid Triage -> Phase 2 pipeline across both LinkedIn and CareersFuture. Collects adaptive Phase 1 cards across all queries in priority order (LinkedIn: `start=0`, paginating up to `start=50` when unseen yield is low, with 429-aware pacing), merges/deduplicates globally while tracking aligned multi-query hits, applies deterministic hard filters (`blacklisted_companies`, query-safe seniority guardrails including `Distinguished`/`Fellow`, dealbreaker stack in title) + chunked (<=18/call, `reasoningEffort: "low"`, `maxTokens: 16384`, structured `jsonSchema` IDs-only `{ keep: [...] }`, 60s timeout) LLM title-triage (`triageLinkedInCandidatesWithLLM` in `llm.ts` across all non-hard-rejected candidates, with deterministic fallback), enforces a Strict Quality Floor (`strict` >= 68, `balanced` >= 52, `broad` >= 35), and fetches Phase 2 details for qualifying winners up to `remainingQuota`.
+   - Enforces a hard, non-overridable safety ceiling of 30 jobs/day per platform (`SAFE_MAX_SCRAPE_PER_SOURCE = 30`) across all active sources (LinkedIn, CareersFuture, RemoteOK, Direct ATS) to protect against guest endpoint rate-limits and IP blocking.
+   - The project is fully unified in TypeScript with zero Python dependencies.
+3. **TypeScript for Application Logic & Batch Workers**:
+   - Job scoring, resume customization, PDF generation, job expiration, and resume parsing are written in TypeScript under [`web/scripts/`](web/scripts/) and [`web/src/lib/`](web/src/lib/).
+   - `score-jobs.ts` prioritizes newest scraped listings first (`order("scraped_at", { ascending: false })`) to eliminate queue starvation and ensure fresh postings are evaluated immediately.
+4. **Single Source of Truth for Configuration (`app_settings`)**:
+   - All user preferences (search queries, locations, LinkedIn filters, scraping sources) and AI settings (provider, model, API keys, RPM limits, budget) are stored in the Supabase **`app_settings`** table.
+   - The TypeScript scraper dynamically fetches these settings at startup via `loadScraperSettings(supabase)`.
+   - The LLM caller in `web/src/lib/llm.ts` reads `app_settings` as the exclusive source of truth for AI configuration and credentials.
+
+---
+
+## 3. Directory Layout
+
+```
+.
+├── .github/workflows/          # Automated GitHub Actions
+│   ├── scrape_jobs.yml         # Daily TypeScript job scraper (hourly gatekeeper with automatic missed-window catch-up evaluating user local timezone across active sources: LinkedIn, CareersFuture, RemoteOK, Direct ATS)
+│   ├── score_jobs.yml          # TypeScript AI job scorer (every 4 hrs)
+│   ├── hourly_resume_customization.yml # TypeScript resume tailor (every 4 hrs)
+│   ├── job_manager.yml         # TypeScript job status manager (daily)
+│   └── sync_upstream.yml       # Daily automatic fork sync from upstream repository
+├── memory/                     # AI & Engineering Knowledge Base
+│   ├── context.md              # Living technical architecture and conventions (this file)
+│   ├── progress_latest.md      # Active monthly changelog and task tracker
+│   └── archive/                # Monthly archived progress logs
+├── supabase_setup/             # Database SQL Schemas & Migrations
+│   ├── init.sql                # Complete initial schema, RPCs, storage buckets
+│   ├── add_app_settings.sql    # App settings schema reference
+│   └── resume_style_settings.sql # Resume style schema reference
+├── web/                        # Next.js 16 Fullstack App & Automation Workers
+│   ├── scripts/                # TypeScript batch worker scripts (run via tsx)
+│   │   ├── check-schedule.ts   # Schedule gatekeeper for hourly local timezone workflow runs
+│   │   ├── customize-resumes.ts# Resume customization batch worker
+│   │   ├── get-scrape-matrix.ts# Resolves active scrape sources into include_* flags (GITHUB_OUTPUT) for scrape_jobs.yml matrix jobs
+│   │   ├── job-manager.ts      # Job expiration & active status checker
+│   │   ├── migrate.ts          # Automated database schema migration runner
+│   │   ├── parse-resume.ts     # Resume PDF parser
+│   │   ├── score-jobs.ts       # Job scoring batch worker
+│   │   └── scrape-jobs.ts      # TypeScript scraping engine worker
+│   ├── src/
+│   │   ├── app/                # App Router (Pages & REST API route handlers)
+│   │   │   ├── api/            # Server-side API endpoints
+│   │   │   │   ├── base-resume/       # Base resume CRUD
+│   │   │   │   ├── companies/         # Deep company intelligence endpoint (/api/companies/[company]/intel)
+│   │   │   │   ├── customized_resumes/# Tailored resume endpoints
+│   │   │   │   ├── jobs/              # Job actions, rescore, customize, import, outreach, interview-prep, cover-letter
+│   │   │   │   ├── resume-style/      # ATS style configuration
+│   │   │   │   ├── settings/          # App settings & LLM test
+│   │   │   │   ├── setup/             # Setup wizard endpoints
+│   │   │   │   └── system/            # Schema status, Automation runs telemetry & local workflow triggers
+│   │   │   ├── jobs/           # Job dashboard views (new, top-matches, tailored, applied, [id], [id]/cover-letter)
+│   │   │   ├── resume-studio/  # Master Dual-Mode Resume Studio
+│   │   │   ├── resume-style/   # ATS visual theme designer
+│   │   │   ├── settings/       # AI provider & job preferences configuration
+│   │   │   └── setup/          # 5-Step interactive onboarding wizard
+│   │   ├── components/         # React components organized by feature
+│   │   │   ├── dashboard/      # Home page dashboard (Hero, KpiCards, PipelineFunnel, TopMatchesPreview, ActivityChart)
+│   │   ├── lib/                # Core business logic (llm.ts, pdf.ts, resumeParser.ts, etc.)
+│   │   ├── utils/supabase/     # Supabase client/server initializers
+│   │   └── types.ts            # Shared TypeScript interfaces & types
+│   ├── package.json            # Web application dependencies & worker scripts
+│   └── tsconfig.json
+├── install.bat                 # 1-Click installer for Windows
+├── install.ps1                 # 1-Line PowerShell installer for Windows
+├── install.sh                  # 1-Click / 1-Line installer for macOS/Linux
+├── start.bat                   # Instant daily launcher with auto-update (Windows)
+├── start.sh                    # Instant daily launcher with auto-update (macOS/Linux)
+├── update.bat                  # Dedicated 1-click updater for Windows
+├── update.sh                   # Dedicated 1-click updater for macOS/Linux
+├── package.json                # Root monorepo scripts
+├── vercel.json                 # Vercel deployment configuration
+├── AGENTS.md                   # AI Agent operational protocol
+├── CLAUDE.md                   # Claude Code lightweight pointer
+└── README.md                   # Complete human-facing documentation
+```
+
+---
+
+## 4. Database Schema (Supabase)
+
+### Tables
+1. **`jobs`**:
+   - Scraped listings with `job_id`, `company`, `job_title`, `level`, `location`, `description` (Markdown), `status` (`new` for unapplied opportunities regardless of scoring or tailoring state; `applied`, `interviewing`, `offer`, `rejected` for tracked applications), `is_active`, `resume_score` (ATS fit 0-100), `dream_score` (user dream alignment 0-100), `total_score` (composite 50/50 match 0-100), `score_breakdown` (JSONB rubric evaluation), `provider` (`linkedin`, `careers_future`, `greenhouse`, `lever`, `ashby`, `remote_ok`, `imported`), `salary_min`, `salary_max`, `salary_currency`, `salary_period`, `workplace_type` (`remote`, `hybrid`, `on-site`), `application_url`, `is_interested`, `customized_resume_id` (indicates customized resume readiness), `scraped_at`, `last_checked`. Unapplied listings are queried via resilient status filter `ACTIVE_UNAPPLIED_STATUSES = ['new', 'tailored', 'resume_generated']` in `queries.ts`. Migration `20261114_01_heal_tailored_jobs_status` healed all legacy `'tailored'` job statuses back to `'new'`.
+2. **`base_resume`**:
+   - Master Career Data Vault profile parsed from user's master PDF or edited in Resume Studio. Can store comprehensive history (5-10+ pages) with deep project and experience data. Fields: `id`, `name`, `email`, `phone`, `location`, `summary`, `skills` (text array), `education`, `experience` (including `job_title`, `company`, `location`, dates, `technologies`, `bullets`, `description`, `context_notes`), `projects` (including `name`, `role`, `url`, `date`, `technologies`, `bullets`, `description`, `context_notes`), `certifications`, `languages`, `links` (JSONB), `parsed_at`. Note: `context_notes` are internal AI-only background notes fed to tailoring and interview prep, and are strictly excluded from generated PDFs.
+3. **`customized_resumes`**:
+   - Job-tailored resume variants. Links to `jobs.job_id` and contains tailored summary, tailored experiences, matched skills, generated timestamp, and `theme_config` (JSONB snapshot of active styling at application time).
+4. **`resume_style_settings`**:
+   - ATS theme configurations. Stores font family (`Helvetica`, `Times-Roman`, `Courier`), font scale (`compact`, `normal`, `spacious`), line spacing (`tight`, `normal`, `relaxed`), header layout, section order, margins, and accent colors.
+5. **`app_settings`**:
+   - Single-row table storing global application preferences:
+     - AI provider (`gemini`, `openai`, `anthropic`, `fireworks`, `openai_compatible`), model name, API key, optional `llm_base_url` (migration `20261202_01_llm_gateway_base_url`), RPM rate limits, daily budget.
+     - Search preferences: LinkedIn queries (ordered by user priority), GeoID, job type, date posted, `linkedin_relevance_strictness` (`strict` | `balanced` | `broad`, migration `20261130_01_linkedin_smart_funnel_settings`), `linkedin_sort_by` (`relevance` | `recent`), CareersFuture queries, categories, active platforms (`linkedin`, `careers_future`, `ats`, `remote_ok`). Direct ATS target companies are configured under Job Search Settings.
+      - Search strategy mode (migration `20261110_02_job_search_mode_and_strategy`): `job_search_mode` (text, default 'get_hired_fast'). Supports 'get_hired_fast' (pure ATS qualification, dream checklist dormant, zero gating penalty) and 'dream_hunter' (dual ATS + dream checklist evaluation, strict gating).
+     - Multi-country preferences (migration `20261109_01_dream_job_enhancements`): `search_locations` (JSONB array of `{label, country, query, active}`).
+     - Dream Job Checklist (migration `20261109_01_dream_job_enhancements`): `dream_job_profile` (JSONB: min salary, preferred work modes, must-have skills, dealbreakers, culture priorities; desired titles removed in favor of stack/seniority; target_ats_companies decoupled from scoring and managed under Job Search Settings).
+     - Scheduling (migration `20261102_01_schedule_timezone_and_timing`): `schedule_timezone` (text, default `'Asia/Singapore'`), `schedule_hour` (int, default `19`), `schedule_minute` (int, default `0`), `last_scraped_at` (timestamptz). Gatekeeper (`web/src/lib/schedule-utils.ts`) features automatic catch-up execution if scheduled runners are delayed or dropped past the target window, initial run immediate dispatch, and 4-hour spacing safeguards. Dashboard Hero surfaces an amber stale scrape banner with 1-click execution when last scrape is >= 24h old.
+     - Onboarding status: `setup_step`, `setup_completed`.
+6. **`linkedin_geo_locations`**:
+   - Pre-populated mapping of global locations to LinkedIn `geoId`s (e.g., Singapore `102454443`, United States `103644278`, Dubai / United Arab Emirates `100205264`).
+   - `resolveGeoLocation(location, geoId)` in `web/src/lib/setup/geoLocations.ts` provides multi-alias resolution (e.g. "Dubai / UAE", "UAE", "UK", "US"), commits typed queries on Enter/blur in `LocationCombobox`, auto-heals stale Singapore GeoID fallbacks (`102454443`) for non-Singapore locations, and automatically excludes Singapore-only `careers_future` from scraping sources.
+7. **`jobs` application-tracking columns** (migration `20261101_01_applied_jobs_tracking`):
+   - `follow_up_at` (timestamptz): user-set follow-up reminder; surfaced as due/overdue badges on the Applied page.
+   - `next_event_at` (timestamptz) + `next_event_label` (text): next scheduled event (e.g., interview round) with countdown banner.
+   - `status_history` (jsonb, default `[]`): append-only array of `{from, to, at, note}` transitions, auto-appended by the `PATCH /api/jobs/[job_id]` route (transient `note` body field) and rendered as a timeline.
+   - Applied-page statuses are `applied`, `interviewing`, `offer`, `rejected` (the RPC `get_applied_jobs_sorted` includes `rejected` in its default set and supports `p_sort_by = 'follow_up_at'`).
+
+8. **`automation_runs`** (migration `20261103_01_automation_runs_telemetry`):
+   - Telemetry execution records for GitHub Action workflows (`scrape_jobs`, `score_jobs`, `customize_resumes`, `job_manager`).
+   - Retention: Auto-prunes to latest 100 actual worker runs. Skipped hourly schedule checks are excluded from logging to preserve telemetry capacity.
+
+9. **`cover_letters`** (migration `20261103_02_cover_letters`):
+   - On-demand custom tailored cover letters. Links 1:1 to `jobs.job_id` with cascade delete.
+   - Fields: `id` (uuid), `job_id` (text unique fk), `content` (text), `tone` (text, e.g. `confident_professional`, `executive`, `technical`, `short_note`), `created_at`, `updated_at`.
+
+10. **`job_interview_prep`** (migration `20261109_01_dream_job_enhancements`):
+   - On-demand AI interview preparation guides. Links 1:1 to `jobs.job_id` with cascade delete.
+   - Fields: `id` (uuid), `job_id` (text unique fk), `guide` (JSONB: company_overview, 30_second_pitch, technical_questions with key focus, behavioral_star_answers with STAR breakdown, smart_questions_to_ask), `created_at`, `updated_at`.
+
+11. **`company_profiles`** (migrations `20261110_03_company_profiles_and_grounded_scoring`, `20261127_01_company_intel_v2_pulse_and_dossier`):
+   - Two-stage public company intelligence cache: Stage 1 (30d Glassdoor/firmographics + 7d 30-day news & HN pulse) and Stage 2 (7d deep dossier: validated Reddit threads, HN comments, GitHub org activity, ATS hiring snapshot, and synthesized AI dossier).
+   - Fields: `company_name` (text PK, normalized lowercase), `domain` (text), `ticker` (text), `industry` (text), `size_band` (text), `headquarters` (text), `glassdoor_rating` (numeric 3,1), `glassdoor_reviews_count` (int), `culture_summary` (text), `source_snippets` (JSONB array of `{title, snippet, link}`), `pulse_data` (JSONB), `hiring_snapshot` (JSONB), `dossier` (JSONB), `pulse_updated_at` (timestamptz), `deep_updated_at` (timestamptz), `created_at`, `updated_at`.
+
+12. **Supabase Realtime Publication** (migration `20261110_04_realtime_jobs_publication`):
+   - `jobs` table added to `supabase_realtime` publication with `REPLICA IDENTITY FULL` and public RLS select policy.
+   - Powers zero-latency WebSocket update notifications (`useRealtimeJobs`, `RealtimeJobsProvider`, `RealtimeUpdateBanner`) across all pages for background scrapes, cloud workflows, and local CLI runs. Local mutations are transiently ignored via `markJobMutated` to prevent self-notification loops.
+
+### Storage Architecture (On-Demand Streaming)
+- **Supabase Storage Buckets (`resumes`, `personalized_resumes`)**: Fully deprecated.
+- **On-Demand PDF Generation**: PDFs are compiled in-memory on demand via PDFKit (`/api/customized_resumes/[id]/pdf`, `/api/jobs/[job_id]/cover-letter/pdf`, and `/api/generate-resume`) in ~25ms. This ensures a single source of truth in PostgreSQL, zero storage costs/quota usage, no expiring signed URLs, and instant ATS rendering.
+
+---
+
+## 5. Technology Stack & Key Libraries
+
+| Area | Technologies |
+| :--- | :--- |
+| **Frontend UI** | Next.js 16 (App Router), React 19, Tailwind CSS v4, Lucide React |
+| **PDF Generation** | PDFKit (server-side 1:1 typesetting), React-PDF (client preview) |
+| **Database & Auth** | Supabase (PostgreSQL, Row Level Security, Storage Buckets, `@supabase/ssr`) |
+| **Job Scraper** | TypeScript, `impit` (Rust TLS/JA4 impersonation), `cheerio`, `node-html-markdown` |
+| **AI LLM Gateway** | Unified official-SDK gateway (`@google/genai`, `@anthropic-ai/sdk`, `openai`) supporting Google Gemini, OpenAI, Anthropic, Fireworks AI, and OpenAI-Compatible endpoints |
+| **Security & Secrets** | Tweetsodium (libsodium sealed-box encryption for GitHub Actions secrets) |
+| **CLI Execution** | `tsx` for TypeScript worker execution without separate build steps |
+
+---
+
+## 6. Unified LLM Gateway (`web/src/lib/llm/gateway.ts` & `web/src/lib/llm.ts`)
+
+- Single gateway entrypoint (`callLLM` / `callLLMWithResult`) routing strictly by explicit `llm_provider` from `app_settings` (with `validateLLMSettings` rejecting unsupported/legacy providers cleanly and zero cross-provider or cross-model silent fallback).
+- Unified `CallLLMOptions` across all 5 providers: `prompt`, `systemPrompt`, `temperature`, `topP`, `maxTokens` (auto-clamped to model `capabilities.maxOutputTokens`), `stopSequences`, `jsonMode`, `jsonSchema`, `thinkingMode` (`off` | `auto` | `enabled`), `reasoningEffort` (`none` | `minimal` | `low` | `medium` | `high` | `xhigh` | `max` — auto-snapped to each model's supported efforts), and `thinkingBudget`, returning normalized `LLMResult` (`text`, `usage`, `finishReason`).
+- Official SDK adapters (`web/src/lib/llm/adapters.ts`) backed by typed `ModelCapabilities` in `web/src/lib/setup/modelCatalog.ts`:
+  - **Google Gemini (`@google/genai`)**: `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon` (native `systemInstruction`, `thinkingConfig`, and `responseMimeType` / `responseJsonSchema`).
+  - **OpenAI (`openai` Responses API)**: `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra` (`client.responses.create` with `reasoning.effort` and `text.format`).
+  - **Anthropic (`@anthropic-ai/sdk`)**: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` (adaptive `thinking`, `output_config.effort`, and `output_config.format` JSON schema enforcement).
+  - **Fireworks AI (`openai` Chat Completions)**: `deepseek-v4p1-flash`, `glm-5p3-flash`, `glm-5p3`, `qwen3p8-max`, `kimi-k3p1-pro` (`baseURL: "https://api.fireworks.ai/inference/v1"` with `reasoning_effort` and inline `<think>` stripping).
+  - **OpenAI-Compatible (`openai` Chat Completions)**: Custom `llm_base_url` (OpenRouter, DeepSeek, Together AI, Ollama/localhost with optional API key, and automatic 400/422 fallback for optional params).
+- Provider-first model selection UI shared between Setup (`Step2AiEngine.tsx`) and Settings (`AiEngineSettings.tsx`) via `ProviderModelSelector.tsx` and `modelCatalog.ts`.
+- Respects `llm_max_rpm` and `llm_request_delay_seconds` to prevent quota exhaustion.
+- Exponential backoff with jitter only on transient `429` / `5xx` / timeout errors (failing fast on `400`/`401`/`403`/`404`).
+- **Multi-Stage Resume Tailoring Pipeline (3-Call Agentic Flow)**:
+  - **Exclusion of 'Not Interested' Postings**: Postings marked as Not Interested (`is_interested = false`) are strictly excluded from automated batch tailoring (`customize-resumes.ts`) and API routes, regardless of fit score (even 100/100). Candidate selection prioritizes explicitly marked interested jobs (`is_interested = true`) before unreviewed jobs (`is_interested = null`) via `.or("is_interested.is.null,is_interested.eq.true")` and `.order("is_interested", { ascending: false, nullsFirst: false })`.
+  - **Stage 1 (The Strategist)**: `curateResumeStrategy` analyzes target role pain points, curates 8-15 matching skills, selects 1-3 best projects, defines anti-hallucination forbidden list, and creates role-by-role guidance without referencing hiring company names or third-person narration.
+  - **Stage 2 (The Copywriter)**: `writeTailoredResumeContent` crafts executive-grade ATS copy adhering to Google's XYZ formula (*Accomplished X as measured by Y by doing Z*) with active verbs, strictly in first-person implied resume syntax (no third person, no company name mentions), while preserving 100% of historical timeline (companies, titles, dates).
+  - **Stage 2.5 (Deterministic Code Validation - 0 LLM Cost)**: `validateAndHealResume` verifies timeline integrity, caps projects at 3 for 2-page ATS ceiling, and self-heals non-tailored sections.
+  - **Stage 3 (The Evaluator / Rescorer)**: `scoreJobWithResume` rescores job suitability against the tailored resume and marks `resume_score_stage = 'custom'`.
+- **On-Demand Cover Letter Engine (`generateCoverLetterWithLLM`)**:
+  - Generated exclusively on-demand (never during batch runs) using base resume and job description.
+  - Features anti-hallucination enforcement, anti-cliché bans, user-chosen tones (`confident_professional`, `executive`, `technical`, `short_note`), and optional custom guidance context.
+- **Dual-Mode AI Job Evaluation (`evaluateJobFit`)**:
+  - Respects user's active `app_settings.job_search_mode`:
+    - **Get Hired Fast** (default): Focuses 100% on qualification and ATS fit (`resume_score`), completely omitting dream checklist from prompt to reduce token consumption and latency. `dream_score` is stored as `null`, and `total_score = resume_score`. Automated tailoring requires only `resume_score >= 60`.
+    - **Dream Hunter**: Computes both `resume_score` (0-100 ATS fit) and `dream_score` (0-100 grounded alignment). `total_score = round(resume_score*0.5 + dream_score*0.5)`, Top Matches and automated tailoring strictly gate on `dream_score >= 60`.
+      - **Semantic Seniority Downgrade Gating**: The LLM infers seniority tier from responsibilities, autonomy, and requirements across the entire JD. If the candidate targets Mid/Senior/Lead and the role is evaluated as Entry-level / Junior / Tier 1 Support / Intern, `dream_seniority_score` is set to 0, `dream_score` is hard-capped at $\le 40$, and a `"Career Downgrade"` flag is added to `red_flags`, strictly disqualifying it from Top Matches and custom resume tailoring while retaining it in the general feed.
+      - **Salary Floor Enforcement**: Scraped compensation (`salary_min`, `salary_max`, `salary_currency`, `salary_period`) is forwarded to the LLM. Undisclosed salary is treated as Neutral (0 penalty), while disclosed pay with `salary_max < salary_floor_min` is capped at $\le 40$ with a `"Below Salary Floor"` red flag.
+  - **Grounded Company Intelligence v2 Pipeline (`web/src/lib/company-intel.ts` & `web/src/lib/company-intel/*`)**:
+    - **Stage 1 (Fast Scoring Intel — Dream Hunter mode only; `get_hired_fast` remains 100% ATS-only):** Combines job URL / Wikidata entity resolution (`domain`, `ticker`, `industry`, `headquarters`), resilient 3-rung keyless web search (`Brave HTML -> DuckDuckGo HTML -> Startpage HTML` with per-run `RungHealth` circuit breaking) for Glassdoor (30d TTL) + 30-day risk/news (7d TTL), and Hacker News Algolia search (7d TTL). Excludes Reddit from Stage 1 to prevent noise in batch scoring.
+    - **Stage 2 (On-Demand Deep Dossier — `/api/companies/[company]/intel` & AI Copilots):** Triggered on-demand in `CompanyIntelModal.tsx` (available for both `get_hired_fast` and `dream_hunter` jobs) and consumed by `interview-prep`, `outreach`, and `cover-letter`. Adds strictly validated keyless Reddit search + comments (5-layer entity + employer-context + consumer-noise + engagement gate), HN Firebase comments, GitHub org activity, ATS hiring signals (`greenhouse`, `lever`, `ashby`, `workable`, `smartrecruiters`), and a 7-day cached AI dossier synthesis.
+    - **Transparent 4-Part Rubric for Dream Score**:
+      1. `dream_craft_score` (0-35 pts): Favorite tech stack matches vs dealbreakers avoided.
+      2. `dream_workplace_score` (0-25 pts): Remote, Hybrid, or Onsite preference match.
+      3. `dream_seniority_score` (0-20 pts): Seniority tier and career trajectory fit. Semantic downgrade docking (0 pts) + hard cap ($\le 40$) applied when role is below target level.
+      4. `dream_culture_score` (0-20 pts): Grounded in public Glassdoor ratings and employee reviews. Unmentioned perks default to Neutral (14/20 pts) to eliminate arbitrary score capping. Low rating (<3.0) or severe toxicity caps `dream_score` at 50 max.
+  - **Complete Transparency & Inspection UI (`CompanyIntelModal.tsx`)**:
+    - Accessible via "Rescore with Intel" and "Company Intel & Reasoning" buttons on Job Details and Top Matches list.
+    - Surfaces live vs cached status, Glassdoor star rating and review count, synthesized culture summary, clickable verifiable source URLs, sub-score bars, matched skills, missing skills, red flags, and career advice.
+  - Produces structured `score_breakdown` containing sub-scores and `company_intel` transparency block.
+- **On-Demand Recruiter Outreach Copilot (`generateOutreachNotesWithLLM`)**:
+  - Generates 3 tailored networking assets on-demand: (1) LinkedIn Connection Note (<300 chars, concise, hook-driven), (2) InMail / Cold Email (structured pain-point pitch), and (3) Mutual Connection Referral Request.
+  - User chooses tone (`direct_impactful`, `friendly_warm`, `executive`), recipient name, and custom context before triggering generation.
+- **On-Demand AI Interview Prep Copilot (`generateInterviewPrepWithLLM`)**:
+  - Compiles comprehensive, customized interview prep guides: company snapshot & culture notes, 30-second elevator pitch, targeted technical questions with key focus areas, behavioral questions with tailored STAR-framework answer scripts, and smart reverse questions to ask the interviewer.
+  - Supports configurable interview tones (`balanced`, `technical`, `behavioral`, `executive`) and custom candidate notes selected before generation.
+  - Persisted 1:1 in `job_interview_prep` table for instant recall; modal checks existing records via GET without consuming LLM quota.
+- Single source of truth: Supabase `app_settings.llm_api_key` (environment variables strictly contain Supabase connection keys only).
+
+---
+
+## 7. ATS PDF Typesetting Engine (`web/src/lib/pdf.ts`)
+
+- Generates 1:1 pixel-accurate ATS-compliant PDFs using **PDFKit**.
+- **ATS Rules Enforced**:
+  - Pure text layer readable by automated applicant tracking parsers.
+  - Standard system fonts: `Helvetica`, `Times-Roman`, `Courier`.
+  - Widow and orphan prevention: Heading kept with at least the first block of content across page boundaries.
+  - Abbreviation preservation: Prevents incorrect sentence splitting for `e.g.`, `i.e.`, `Ph.D.`, `U.S.`.
+  - Dynamic page budgeting: Configurable typography scales (`compact`, `normal`, `spacious`) and margins to fit 1-page or 2-page targets.
+
+---
+
+## 8. Development & Operational Commands
+
+All commands are executed from the repository root:
+
+```bash
+# --- Web Application ---
+npm run dev              # Start Next.js development server (http://localhost:3000)
+npm run build            # Build Next.js application for production
+npm run start            # Run production Next.js server
+npm run install:web      # Install web dependencies (npm --prefix web install)
+
+# --- Job Scraper ---
+npm run scrape           # Run TypeScript scraper using settings from Supabase (impit + cheerio)
+npm run scrape:force     # Run scraper bypassing daily scraped caps and calendar day limits
+npm run test:scraper     # Run diagnostic and live parity tests on scraping engine
+npm run scrape -- --force --source linkedin --query "Frontend Engineer" --limit 10
+
+# --- TypeScript Automation Workers ---
+npm run score            # Evaluate unscored jobs against master resume (0-100 score)
+npm run score:force      # Evaluate jobs bypassing default batch limits
+npm run customize        # Tailor custom resumes for top matches (score >= 60)
+npm run manage           # Verify job availability & expire listings >30 days
+npm run parse-resume     # Parse master resume.pdf into base_resume table
+
+# --- On-Demand Local Automation Runner (Web UI) ---
+# Accessible directly in Settings -> Cloud Workflows & Execution Logs tabs.
+# Spawns isolated worker processes via POST /api/system/trigger-workflow with live telemetry streaming.
+```
+
+---
+
+## 9. Code Conventions & Rules for Changes
+
+1. **Path Aliases**: In `web/`, use `@/*` to map to `web/src/*`. `tsx` only reads `tsconfig.json` from the current working directory, so every worker/CI step must run with cwd = `web/` (i.e. `npm run <script>` from the root, which uses `npm --prefix web run`). Never run `npx tsx -e ...` or `tsx web/scripts/...` from the repo root: any runtime `@/…` import then fails with `Cannot find module '@/…'`. Put CI logic in `web/scripts/` (e.g. `get-scrape-matrix.ts`) instead of inline workflow scripts.
+2. **Components**:
+   - Place components in `web/src/components/<feature>/`.
+   - Client components must include `'use client';` at the top.
+3. **Route Handlers**:
+   - Endpoints belong in `web/src/app/api/<route>/route.ts`.
+   - Return standard `NextResponse.json(...)`.
+   - Use `createSupabaseServerClient()` or `createSupabaseStaticClient()` from `@/utils/supabase/server`.
+4. **Environment Variables**:
+   - `web/.env.local` (or root `.env`): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
+5. **Dashboard Home Page (`web/src/app/page.tsx`)**:
+   - Composed of server components in `web/src/components/dashboard/`: `DashboardHero` (personalized greeting + quick actions + last-scrape timestamp), `KpiCards` (New/Top Matches/Tailored/Applied — numbers sourced from `getJobsTabCounts()` to mirror the jobs page tab pills), `PipelineFunnel` (proportional stage bars with conversion %; pending/expired/provider stats for LinkedIn, CareersFuture, RemoteOK, and Direct ATS as footer chips via `remoteOkJobsCount` and `atsJobsCount`), `TopMatchesPreview` (top 5 overall composite fit via `getTopScoredJobs(1, 5)` displaying `total_score ?? resume_score` and dream score badge), and `ActivityChart` (pure-CSS 14-day applications bar chart).
+   - Supporting queries in `web/src/lib/supabase/queries.ts`: `getAppliedJobsCountsLastNDays(days)` and `getLastScrapedAt()`.
+   - All dashboard data fetches run in one `Promise.all` and fail soft (render zeros/empty states on error).
+   - **Applied page (`/jobs/applied`, "Application Tracker")**: redesigned tracking view composed of `web/src/components/jobs/applied/` components (`AppliedStatsBar` clickable status-count cards, `AppliedJobCard` with company avatar/event/follow-up badges + expandable notes & timeline, `StatusChangeModal` contextual status form, `StatusTimeline`, `NotesEditor`, `Toast`) orchestrated by `web/src/components/jobs/AppliedJobsList.tsx`. Shared status helpers (status metadata, follow-up/event urgency, company avatars, date formatting) live in `web/src/lib/applied-status.ts`. Supports `followUpOnly=true` search param for the needs-attention filter and `sortBy=follow_up_at`.
+6. **Resume Studio Architecture (shared components)**:
+   - **Preview calibration (`web/src/lib/resume-preview.ts`)**: single source of truth for the 1:1 HTML preview mirror of the PDFKit engine — page dimensions (`PAGE_WIDTH_PX` 612 / `PAGE_HEIGHT_PX` 792), font-size scales, padding, line spacing, header-style resolution, `SECTION_LABELS`, and the `isRealValue` placeholder filter. Keep in sync with `web/src/lib/pdf.ts`.
+   - **`ResumePreviewCanvas` (`web/src/components/resume/ResumePreviewCanvas.tsx`)** & **`PdfViewer` (`web/src/components/resume/PdfViewer.tsx`)**: reusable true 1:1 ATS live PDF preview powered by `react-pdf` and server-compiled PDFKit buffers (`/api/generate-resume`). Loaded via `dynamic(..., { ssr: false })` to eliminate Next.js/Turbopack SSR `DOMMatrix` errors; streams in-memory `Uint8Array` to eliminate blob URL response (0) exceptions. Renders authentic multi-page sheets with realistic paper shadows and natural spacing (identical to Acrobat/Chrome PDF viewers), live syncing indicator, zoom controls, and instant direct downloads. Used by both Master and Tailored studios.
+   - **`ResumeStyleSidebar` (`web/src/components/resume-studio/ResumeStyleSidebar.tsx`)**: reusable "Design & Style" panels (personas, presets, colors, typography, heading style, layout, section order). Fully controlled via `onThemeChange` + persona callbacks. `showPersonaManagement=false` renders personas as read-only "apply a copy" sources (used by the tailored studio so global personas can never be activated/deleted from a per-resume context).
+   - **Master studio (`web/src/components/resume-studio/ResumeStudioClient.tsx`)**: slim orchestrator composing the above; saves content to `base_resume` and style to the selected persona (`resume_style_settings`). Features a 3-mode view switcher (`Editor Focus (Wide)` with max-w-5xl, `Split 50/50` with 7/5 screen ratio, and `Preview Only`), section-level Expand/Collapse All buttons, sticky footer padding safeguards, and the dual-mode `BulletListEditor` (interactive list view with auto-growing textareas and Enter/Backspace keyboard flow + spacious freeform text mode for instant multi-line pasting).
+   - **Tailored Resume Studio (`web/src/components/jobs/TailoredResumeStudio.tsx`)**: full-screen studio at `/jobs/[job_id]/resumes/[id]` replacing the old `CustomPdfViewer` + separate `/edit` page. Sidebar closed by default (glance/download); the toolbar toggle opens the editor (Content / Design & Style tabs) with live preview. Saves content AND the `theme_config` snapshot via `PATCH /api/customized_resumes/[id]` — scoped to that customized resume only; master profile and global personas are never touched. Includes unsaved-changes guard (`beforeunload` + close dialog with Save & close / Discard), dirty-state "Unsaved" badge, Live Preview vs True PDF (react-pdf on the streaming endpoint) view toggle, and persona "apply a copy" behavior. `/jobs/[job_id]/resumes/[id]/edit` remains as a permanent redirect for old links. `CustomPdfViewer.tsx`, `ResumeEditClient.tsx`, and the dead `ResumeStyleClient.tsx` were removed.
+7. **Job Navigation & Return-Route Contract (`source` query param)**:
+   - Sub-pages (`/jobs/[job_id]`, `/jobs/[job_id]/cover-letter`, `/jobs/[job_id]/resumes/[id]`) receive a `?source=<return-path>` query param containing the originating page and query string (e.g. `/jobs/new?selectedJobId=...` or `/jobs/applied`).
+   - Back buttons on sub-pages resolve destination dynamically from `source` rather than hardcoded URLs or naive `router.back()`, preventing infinite browser history loops.
+   - Master-detail lists (`TopMatchesList`) provide a dedicated "Full Page" button (`Maximize2`) in the right pane header for seamless transition into the standalone `/jobs/[job_id]` view.
+   - Both the master-detail split pane (`TopMatchesList.tsx`) and the standalone page (`JobDetailsClient.tsx`) maintain 100% feature parity: AI Match Analysis (core skills, skill gaps, red flags, advice), Recruiter Outreach Note Copilot, and AI Interview Prep Copilot.
+
+---
+
+## 10. Synchronization & Migration Architecture
+
+1. **GitHub Fork Autopilot Sync (`.github/workflows/sync_upstream.yml`)**:
+   - Runs daily using native GitHub CLI `gh repo sync` with `GITHUB_TOKEN`.
+   - Resolves the fork's default branch dynamically (does not assume `main`).
+   - Uses a `concurrency` group so two syncs never race.
+   - If a fork has diverged (local commits on its default branch), the workflow emits a warning and exits successfully instead of failing every day.
+   - *Note: GitHub disables scheduled workflows after 60 days of repository inactivity. Re-enable from the Actions tab if upstream goes quiet.*
+2. **Local Repository Sync (`start.bat` / `update.bat` / `start.sh` / `update.sh`)**:
+   - Configures an `upstream` remote pointing directly to `https://github.com/anandanair/job-scraper.git`.
+   - On launcher startup, fetches and fast-forwards `upstream main` so local clones always run the latest primary code regardless of fork settings.
+   - **Launchers are best-effort**: a failed fetch, dirty working tree, or diverged branch prints a warning and the app still starts. Only `update.*` treats these as hard errors.
+   - Updates use `git merge --ff-only` (never `git pull`), so local commits are never silently merged or clobbered.
+   - `GIT_TERMINAL_PROMPT=0` prevents a credential prompt from hanging the launcher window.
+   - After a successful fast-forward, the launcher runs `git push origin HEAD:main` to propagate the new commits to the user's **fork**, so cloud automation runs the same code as the local clone. This is skipped when `origin` is the upstream repo itself, and failure is non-fatal (the user is told to use GitHub's "Sync fork" button).
+3. **Database Schema Doctor & Auto-Migrations (`web/src/lib/setup/migrations.ts`)**:
+   - Tracks versioned migrations in Supabase `schema_migrations`.
+   - `exec_migration(p_version, sql_query)` applies one migration atomically: it takes a `pg_advisory_xact_lock`, skips already-recorded versions, runs the DDL, then records the version itself. A migration can never be applied without being recorded.
+   - The function is `SECURITY DEFINER` with `SET search_path = public, pg_catalog, pg_temp` (public first, so unqualified DDL targets the app schema) and is granted to `service_role` only.
+   - `has_migration_booster()` is a read-only catalog probe used to detect the booster without executing DDL.
+   - `GET /api/system/schema-status` is **read-only**; `POST` applies migrations. The banner never triggers DDL on page load.
+   - `getMigrationStatus()` distinguishes `not_configured`, `unreachable`, `up_to_date`, and `pending`, so an offline or unconfigured project never shows a false update banner.
+   - For legacy databases lacking the booster, `SchemaUpdateBanner` surfaces a 1-click modal with direct links to the user's Supabase SQL Editor (`/sql/new`).
+4. **Migration entry points (all share `runPendingMigrations()`)**:
+   - **App startup** — `web/src/instrumentation.ts` runs once per server process, so launching the app applies pending migrations automatically.
+   - **Setup completion & verification** — `/api/setup/finish`, `/api/setup/supabase/verify`, and `/api/setup/supabase/configure` auto-apply pending migrations via booster so new or newly migrated installs never see false pending migration banners upon first launch.
+   - **Cloud workflows** — every automation workflow runs `npm run migrate` (`web/scripts/migrate.ts`) before touching the database, so cloud-only users who never launch the app locally still receive schema updates. The step exits non-zero when migrations remain, failing the workflow loudly instead of running against a stale schema.
+   - **Dashboard banner** — 1-click automated update when booster is installed (`exec_migration`), or manual SQL fallback with direct links to Supabase SQL Editor (`/sql/new`) if booster is missing.
+5. **Adding a schema change (required workflow)**:
+   - Update `supabase_setup/init.sql` **and** append a new entry to `ALL_MIGRATIONS` in `web/src/lib/setup/migrations.ts` with a new `YYYYMMDD_NN_*` id.
+   - Always ensure `supabase_setup/init.sql`'s `INSERT INTO "public"."schema_migrations"` seeds all migration version ids so fresh installs report 0 pending migrations out of the box.
+   - `init.sql` is the fresh-install path; `ALL_MIGRATIONS` is the upgrade path for existing users. Both must stay in sync.
+   - Never edit an already-released migration id — existing databases have already recorded it and will skip it.
+6. **What cannot be synced**: user data (jobs, settings, resumes) lives in each user's own Supabase project and is never overwritten. Only schema and reference/seed data propagate.
+
+
