@@ -1,17 +1,15 @@
 'use client'
 
-import React, { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import React, { Fragment, useRef } from 'react'
 import { ListSearchFilter, Pagination, Select, toast } from '@payloadcms/ui'
 
 import {
   type MediaAttribution,
   type MediaOption,
   MediaOptions,
-  type ProviderFilters,
   type ProviderOption,
   type ProviderResult,
 } from '../../types.js'
-import { fetchCache } from '../../utils/fetchCache.js'
 import { Connection } from './connection.js'
 import { OpenverseFilters } from './filters/openverse.js'
 import { PexelsFilters } from './filters/pexels.js'
@@ -19,6 +17,8 @@ import { PixabayFilters } from './filters/pixabay.js'
 import { UnsplashFilters } from './filters/unsplash.js'
 import { ImageCard } from './media/image.js'
 import { VideoCard } from './media/video.js'
+import { getSupportedMediaTypes } from './media-search.js'
+import { useMediaSearch } from './use-media-search.js'
 import './style.css'
 
 const baseClass = 'search-media'
@@ -32,346 +32,24 @@ export type Props = {
 export const SearchDrawer = (props: Props) => {
   const { serverURL, api, onSelect } = props
 
-  const [provider, setProvider] = useState<ProviderOption | null>(null)
-  const [options, setOptions] = useState<ProviderOption[]>([])
+  const { state, controller } = useMediaSearch(serverURL, api)
 
-  const [media, setMedia] = useState<ProviderResult[] | null>(null)
-  const [mediaType, setMediaType] = useState<'image' | 'video'>('image')
-  const [filters, setFilters] = useState<ProviderFilters | null>(null)
+  const {
+    providers: options,
+    provider,
+    mediaType,
+    filters,
+    items: media,
+    currentPage,
+    totalPages,
+    loading,
+  } = state
 
-  const [currentPage, setCurrentPage] = useState<number | null>(null)
-  const [totalPages, setTotalPages] = useState<number | null>(null)
-
-  const [loading, setLoading] = useState(true)
-  const [value, setValue] = useState('')
-
-  const requestRef = useRef<AbortController | null>(null)
   const selecting = useRef(false)
 
   const mediaOptions = MediaOptions.filter((option) => {
-    return filters?.provider === 'unsplash' || filters?.provider === 'openverse'
-      ? option.value === 'image'
-      : true
+    return getSupportedMediaTypes(filters?.provider ?? provider?.value).includes(option.value)
   })
-
-  const error = useCallback(() => {
-    toast.error('Something went wrong.')
-  }, [])
-
-  const resetMedia = useCallback(() => {
-    setMedia(null)
-    setTotalPages(null)
-    setCurrentPage(1)
-  }, [])
-
-  const getOptions = useCallback(
-    async (signal: AbortSignal) => {
-      try {
-        const response = await fetch(`${serverURL}${api}/providers`, {
-          signal,
-          cache: 'no-store',
-          credentials: 'include',
-        })
-
-        const json = await response.json()
-
-        if (signal.aborted) {
-          return
-        }
-
-        if (json.error) {
-          setLoading(false)
-
-          return toast.error(json.error)
-        }
-
-        const providers: ProviderOption[] = json.data.flatMap(
-          (provider: { name: string; key: string }) => {
-            if (
-              provider.key !== 'unsplash' &&
-              provider.key !== 'pexels' &&
-              provider.key !== 'pixabay' &&
-              provider.key !== 'openverse'
-            ) {
-              return []
-            }
-
-            return [
-              {
-                label: provider.name,
-                value: provider.key,
-              },
-            ]
-          }
-        )
-
-        setOptions(providers)
-
-        const initial = providers[0]
-
-        if (!initial) {
-          setLoading(false)
-
-          return
-        }
-
-        setFilters({
-          provider: initial.value,
-          options: {},
-        })
-
-        setProvider(initial)
-      } catch {
-        if (signal.aborted) {
-          return
-        }
-
-        setLoading(false)
-
-        error()
-      }
-    },
-    [serverURL, api, error]
-  )
-
-  const buildFeatures = useCallback(() => {
-    if (!filters || !mediaType) {
-      return ''
-    }
-
-    const params = new URLSearchParams()
-
-    switch (filters.provider) {
-      case 'openverse': {
-        if (filters.options.usage) {
-          params.set('usage', filters.options.usage)
-        }
-
-        break
-      }
-
-      case 'unsplash': {
-        const { color, orientation } = filters.options
-
-        if (color) {
-          params.set('color', color)
-        }
-
-        if (orientation) {
-          params.set('orientation', orientation)
-        }
-
-        break
-      }
-
-      case 'pexels': {
-        const { color, orientation, size } = filters.options
-
-        if (color) {
-          params.set('color', color)
-        }
-
-        if (orientation) {
-          params.set('orientation', orientation)
-        }
-
-        if (size) {
-          params.set('size', size)
-        }
-
-        if (mediaType === 'video') {
-          params.set('media', 'video')
-        }
-
-        break
-      }
-
-      case 'pixabay': {
-        const { category, image_type, order, orientation, colors } = filters.options
-
-        if (category) {
-          params.set('category', category)
-        }
-
-        if (image_type) {
-          params.set('image_type', image_type)
-        }
-
-        if (order) {
-          params.set('order', order)
-        }
-
-        if (orientation) {
-          params.set('orientation', orientation)
-        }
-
-        if (colors) {
-          params.set('colors', colors)
-        }
-
-        if (mediaType === 'video') {
-          params.set('media', 'video')
-        }
-
-        break
-      }
-    }
-
-    const query = params.toString()
-
-    return query ? `?${query}` : ''
-  }, [filters, mediaType])
-
-  const buildQuery = useCallback(
-    (page = 1) => {
-      if (!filters || !mediaType) {
-        return ''
-      }
-
-      const params = new URLSearchParams()
-
-      params.set('query', value)
-      params.set('page', String(page))
-
-      switch (filters.provider) {
-        case 'openverse': {
-          if (filters.options.usage) {
-            params.set('usage', filters.options.usage)
-          }
-
-          break
-        }
-
-        case 'unsplash': {
-          const { color, orientation } = filters.options
-
-          if (color) {
-            params.set('color', color)
-          }
-
-          if (orientation) {
-            params.set('orientation', orientation)
-          }
-
-          break
-        }
-
-        case 'pexels': {
-          const { color, orientation, size } = filters.options
-
-          if (color) {
-            params.set('color', color)
-          }
-
-          if (orientation) {
-            params.set('orientation', orientation)
-          }
-
-          if (size) {
-            params.set('size', size)
-          }
-
-          if (mediaType === 'video') {
-            params.set('media', 'video')
-          }
-
-          break
-        }
-
-        case 'pixabay': {
-          const { category, image_type, order, orientation, colors } = filters.options
-
-          if (category) {
-            params.set('category', category)
-          }
-
-          if (image_type) {
-            params.set('image_type', image_type)
-          }
-
-          if (order) {
-            params.set('order', order)
-          }
-
-          if (orientation) {
-            params.set('orientation', orientation)
-          }
-
-          if (colors) {
-            params.set('colors', colors)
-          }
-
-          if (mediaType === 'video') {
-            params.set('media', 'video')
-          }
-
-          break
-        }
-      }
-
-      return params.toString()
-    },
-    [filters, value, mediaType]
-  )
-
-  const getMedia = useCallback(
-    async (page?: number) => {
-      requestRef.current?.abort()
-      requestRef.current = null
-
-      if (!provider || !filters || !mediaType) {
-        return
-      }
-
-      const controller = new AbortController()
-
-      requestRef.current = controller
-
-      setLoading(true)
-      resetMedia()
-
-      try {
-        const path =
-          page === undefined ? `featured${buildFeatures()}` : `search?${buildQuery(page)}`
-
-        const json = await fetchCache(
-          `${serverURL}${api}/providers/${provider.value}/${path}`,
-          controller.signal
-        )
-
-        if (controller.signal.aborted || requestRef.current !== controller) {
-          return
-        }
-
-        if (json.error) {
-          toast.error(json.error)
-
-          return
-        }
-
-        setMedia(json.data.images)
-        setTotalPages(page === undefined ? null : json.data.totalPages)
-        setCurrentPage(page ?? 1)
-      } catch (failure) {
-        if (controller.signal.aborted || requestRef.current !== controller) {
-          return
-        }
-
-        if (failure instanceof Error) {
-          toast.error(failure.message)
-        } else {
-          error()
-        }
-      } finally {
-        if (requestRef.current === controller) {
-          requestRef.current = null
-
-          setLoading(false)
-        }
-      }
-    },
-    [serverURL, api, provider, filters, mediaType, error, buildQuery, buildFeatures, resetMedia]
-  )
 
   const selectMedia = async (data: ProviderResult) => {
     if (!provider || selecting.current || !data.urls.original) {
@@ -417,48 +95,6 @@ export const SearchDrawer = (props: Props) => {
     }
   }
 
-  const selectFilter = useCallback(
-    (value: unknown) => {
-      const select = value as ProviderOption
-
-      setProvider(select)
-
-      setFilters({
-        provider: select.value,
-        options: {},
-      })
-
-      if (select.value === 'unsplash' || select.value === 'openverse') {
-        setMediaType('image')
-      }
-
-      resetMedia()
-    },
-    [resetMedia]
-  )
-
-  const selectType = useCallback(
-    (option: unknown) => {
-      const value = (option as MediaOption)?.value
-
-      setMediaType(value)
-      resetMedia()
-    },
-    [resetMedia]
-  )
-
-  const changeFilters = useCallback(
-    (search: string) => {
-      setValue(search)
-      resetMedia()
-    },
-    [resetMedia]
-  )
-
-  const onConnected = useCallback(() => {
-    void getMedia(value.trim().length > 0 ? 1 : undefined)
-  }, [getMedia, value])
-
   const renderMedia = (data: ProviderResult) => {
     return (
       <Fragment key={data.id}>
@@ -471,36 +107,28 @@ export const SearchDrawer = (props: Props) => {
     )
   }
 
-  useEffect(() => {
-    const controller = new AbortController()
-
-    void getOptions(controller.signal)
-
-    return () => {
-      controller.abort()
-    }
-  }, [getOptions])
-
-  useEffect(() => {
-    void getMedia(value.trim().length > 0 ? 1 : undefined)
-
-    return () => {
-      requestRef.current?.abort()
-      requestRef.current = null
-    }
-  }, [value, getMedia])
-
   return (
     <div className={baseClass}>
       <div className={`${baseClass}__fields`}>
-        <ListSearchFilter label="Search media" onSearchChange={changeFilters} />
+        <ListSearchFilter
+          label="Search media"
+          onSearchChange={(search) => {
+            controller.setQuery(search)
+          }}
+        />
 
         <Select
           className={`${baseClass}__mediaToggle`}
           isClearable={false}
           isCreatable={false}
           isSearchable={false}
-          onChange={selectType}
+          onChange={(option) => {
+            const next = (option as MediaOption | null)?.value
+
+            if (next === 'image' || next === 'video') {
+              controller.selectMediaType(next)
+            }
+          }}
           options={mediaOptions}
           value={{
             label: mediaType === 'image' ? 'Images' : 'Videos',
@@ -513,7 +141,9 @@ export const SearchDrawer = (props: Props) => {
           isClearable={false}
           isCreatable={false}
           isSearchable={false}
-          onChange={selectFilter}
+          onChange={(option) => {
+            controller.selectProvider(option as ProviderOption)
+          }}
           options={options}
           value={provider as ProviderOption}
         />
@@ -521,11 +151,17 @@ export const SearchDrawer = (props: Props) => {
 
       {filters?.provider === 'openverse' && (
         <>
-          <OpenverseFilters baseClass={baseClass} filters={filters} setFilters={setFilters} />
+          <OpenverseFilters
+            baseClass={baseClass}
+            filters={filters}
+            setFilters={(action) => controller.setFilters(action)}
+          />
 
           <Connection
             endpoint={`${serverURL}${api}/providers/openverse`}
-            onConnected={onConnected}
+            onConnected={() => {
+              controller.reload()
+            }}
           />
         </>
       )}
@@ -535,7 +171,7 @@ export const SearchDrawer = (props: Props) => {
           baseClass={baseClass}
           filters={filters}
           mediaType={mediaType}
-          setFilters={setFilters}
+          setFilters={(action) => controller.setFilters(action)}
         />
       )}
 
@@ -544,12 +180,16 @@ export const SearchDrawer = (props: Props) => {
           baseClass={baseClass}
           filters={filters}
           mediaType={mediaType}
-          setFilters={setFilters}
+          setFilters={(action) => controller.setFilters(action)}
         />
       )}
 
       {filters?.provider === 'unsplash' && (
-        <UnsplashFilters baseClass={baseClass} filters={filters} setFilters={setFilters} />
+        <UnsplashFilters
+          baseClass={baseClass}
+          filters={filters}
+          setFilters={(action) => controller.setFilters(action)}
+        />
       )}
 
       {loading && <div className={`${baseClass}__loading`}>Loading media...</div>}
@@ -569,7 +209,9 @@ export const SearchDrawer = (props: Props) => {
                 hasPrevPage={currentPage > 1}
                 nextPage={currentPage < totalPages ? currentPage + 1 : undefined}
                 numberOfNeighbors={3}
-                onChange={getMedia}
+                onChange={(page) => {
+                  controller.goToPage(page)
+                }}
                 page={currentPage}
                 prevPage={currentPage > 1 ? currentPage - 1 : undefined}
                 totalPages={totalPages}

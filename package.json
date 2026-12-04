@@ -57,6 +57,8 @@
     "build:assets": "lightningcss --minify --output-file dist/components/search-drawer/style.css src/components/search-drawer/style.css",
     "clean": "rimraf -g {dist,*.tsbuildinfo} && pnpm exec biome check --write && pnpm biome migrate --write",
     "update": "pnpm self-update && pnpm update --latest && pnpm install && pnpm prune && pnpm dedupe && pnpm run clean",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "release": "semantic-release"
   },
   "devDependencies": {
@@ -72,7 +74,12 @@
     "payload": "^4.0.0-internal.ff27d6e",
     "rimraf": "^6.1.4",
     "semantic-release": "^26.0.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^3.2.4",
+    "@testing-library/react": "^16.3.0",
+    "jsdom": "^26.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "peerDependencies": {
     "payload": "^4.0.0-beta.12"

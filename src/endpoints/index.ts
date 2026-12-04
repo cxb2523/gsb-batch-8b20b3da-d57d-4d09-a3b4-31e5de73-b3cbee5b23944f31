@@ -3,6 +3,7 @@ import { type Access, type Endpoint, type Payload } from 'payload'
 import { isAdmin } from '../defaults.js'
 import { OpenverseAuth } from '../lib/openverse/auth.js'
 import {
+  type MediaType,
   type OpenverseConfig,
   type OpenverseFilters,
   type ProviderConfig,
@@ -28,6 +29,25 @@ type Options = {
 }
 
 class InvalidRequestError extends Error {}
+
+/**
+ * Filter echo attached to every search/featured response. The drawer compares
+ * it against the snapshot of the request that produced the response and drops
+ * responses whose provider, media type or page no longer matches.
+ */
+type FilterEcho = {
+  provider: ProviderKey
+  mediaType: MediaType
+  page: number
+}
+
+const attachEcho = (result: unknown, echo: FilterEcho): unknown => {
+  if (result && typeof result === 'object' && !Array.isArray(result)) {
+    return { ...(result as Record<string, unknown>), echo }
+  }
+
+  return { echo }
+}
 
 const reply = (
   data: unknown,
@@ -351,19 +371,34 @@ export const createProviders = (options: Options): Endpoint[] => {
     {
       path: '/providers/:provider/featured',
       method: 'get',
-      handler: withProvider('featured', (provider, req) => {
-        return provider.getFeatured(getFilters(req.query))
+      handler: withProvider('featured', async (provider, req) => {
+        const filters = getFilters(req.query)
+
+        const echo: FilterEcho = {
+          provider: provider.key as ProviderKey,
+          mediaType: filters.media ?? 'image',
+          page: 1,
+        }
+
+        return attachEcho(await provider.getFeatured(filters), echo)
       }),
     },
     {
       path: '/providers/:provider/search',
       method: 'get',
-      handler: withProvider('search', (provider, req) => {
-        return provider.getSearch(
-          getText(req.query.query, 200) ?? '',
-          getPage(req.query.page),
-          getFilters(req.query)
-        )
+      handler: withProvider('search', async (provider, req) => {
+        const filters = getFilters(req.query)
+        const page = getPage(req.query.page)
+
+        const echo: FilterEcho = {
+          provider: provider.key as ProviderKey,
+          mediaType: filters.media ?? 'image',
+          page,
+        }
+
+        const result = await provider.getSearch(getText(req.query.query, 200) ?? '', page, filters)
+
+        return attachEcho(result, echo)
       }),
     },
     {
